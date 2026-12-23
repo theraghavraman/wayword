@@ -14,7 +14,7 @@ export const weekKey = (now) => { const d = new Date(now); d.setHours(12, 0, 0, 
 
 export const newState = () => ({
   v: 1, name: '', lang: null, goal: 20, onboarded: false,
-  theme: 'auto', sound: true, listening: true, speaking: true, relaxed: false, roman: true,
+  theme: 'auto', sound: true, listening: true, speaking: true, online: false, relaxed: false, roman: true,
   courses: {}, km: 0, stamps: 50, tickets: { n: MAX_TICKETS, at: 0 },
   streak: { n: 0, best: 0, last: null, rest: 1, used: [] },
   days: {}, quests: { day: null, prog: {}, claimed: [] },
@@ -27,20 +27,27 @@ export const courseOf = (s, lang = s.lang) => (s.courses[lang] ??= newCourse());
 
 // A long course has thousands of words, so their review records are saved as short text: id:strength,due minute,seen,right
 export const packItems = (items) => Object.entries(items).map(([id, x]) => `${id}:${x.b},${Math.floor(x.due / 60000).toString(36)},${x.seen},${x.ok}`).join(';');
-export const unpackItems = (s) => Object.fromEntries(s.split(';').filter(Boolean).map((r) => { const [id, v] = r.split(':'), [b, due, seen, ok] = v.split(','); return [id, { b: +b, due: parseInt(due, 36) * 60000, seen: +seen, ok: +ok }]; }));
+export const unpackItems = (s) => Object.fromEntries(s.split(';').filter(Boolean).map((r) => { const [id, v = ''] = r.split(':'), [b, due, seen, ok] = v.split(','); return [id, { b: +b, due: parseInt(due, 36) * 60000, seen: +seen, ok: +ok }]; }).filter(([, x]) => Object.values(x).every(Number.isFinite)));
 /** The state as it is written to storage. */
 export const packed = (s) => ({ ...s, courses: Object.fromEntries(Object.entries(s.courses).map(([l, c]) => [l, { ...c, items: packItems(c.items) }])) });
 
+// The defaults with every saved value of the right kind laid over them, so a damaged value can never stop the app.
+const kind = (x) => (Array.isArray(x) ? 'list' : x === null ? 'null' : typeof x === 'number' && !Number.isFinite(x) ? 'none' : typeof x);
+function fit(base, raw) {
+  const out = { ...base };
+  if (kind(raw) === 'object') for (const [k, v] of Object.entries(raw)) if (v !== undefined && (!(k in base) || kind(base[k]) === 'null' || kind(v) === kind(base[k]))) out[k] = v;
+  return out;
+}
 /** Fill gaps in a saved or imported state so older saves keep working. */
 export function migrate(raw) {
   const base = newState();
   if (!raw || typeof raw !== 'object' || raw.v !== 1) return base;
-  const out = { ...base, ...raw };
-  for (const k of ['tickets', 'streak', 'quests', 'league', 'stats']) out[k] = { ...base[k], ...(raw[k] || {}) };
+  const out = fit(base, raw);
+  for (const k of ['tickets', 'streak', 'quests', 'league', 'stats']) out[k] = fit(base[k], raw[k]);
   for (const k of ['stickers', 'hats']) if (!Array.isArray(out[k])) out[k] = [];
   for (const l of Object.keys(out.courses || {})) {
-    const c = { ...newCourse(), ...out.courses[l] };
-    out.courses[l] = { ...c, items: typeof c.items === 'string' ? unpackItems(c.items) : c.items };
+    const saved = out.courses[l], c = fit(newCourse(), { ...saved, items: undefined }), items = saved?.items;
+    out.courses[l] = { ...c, items: typeof items === 'string' ? unpackItems(items) : fit({}, items) };
   }
   return out;
 }

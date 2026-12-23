@@ -29,17 +29,23 @@ export const hush = () => (native ? native.hush() : synth?.cancel());
 
 const Rec = globalThis.SpeechRecognition || globalThis.webkitSpeechRecognition;
 // Embedded pages cannot use the microphone, so speaking is only offered when the app runs in its own tab.
-export const canSpeak = () => (native ? native.canListen() : !!Rec && globalThis.self === globalThis.top && navigator.onLine !== false);
+// Most speech recognition sends the recording to a company's server. That is only used if the learner has allowed it (online).
+// Otherwise the phone has to do it by itself, which Android 12 and later can, and speaking exercises are left out elsewhere.
+const cannot = new Set(); // languages this phone turned out not to know
+const online_ = () => (native ? native.canListenOnline() : !!Rec && globalThis.self === globalThis.top && navigator.onLine !== false);
+export const speechKind = () => (native && native.canListen() ? 'phone' : online_() ? 'online' : 'none');
+export const canSpeak = (tts, online = false) => (online && online_()) || (!!native && native.canListen() && !cannot.has(tts));
 // The app answers each native.listen(language, id) by calling waywordHeard(id, { heard } or { error }).
 let turn = 0, answer = null;
 if (native) globalThis.waywordHeard = (id, out) => { if (id === turn) answer?.(out); };
-export function listenOnce(tts) {
+export function listenOnce(tts, online = false) {
   if (native) return new Promise((resolve) => {
     answer?.({ error: 'nothing' }); // a new request replaces an unfinished one
     const id = ++turn, timer = setTimeout(() => resolve({ error: 'nothing' }), 30000);
-    answer = (out) => { clearTimeout(timer); answer = null; resolve(out); };
-    native.listen(tts, id);
+    answer = (out) => { clearTimeout(timer); answer = null; if (out.error === 'language') cannot.add(tts); resolve(out); };
+    native.listen(tts, id, online);
   });
+  if (!online) return Promise.resolve({ error: 'unavailable' });
   return new Promise((resolve) => {
     let out = { error: 'nothing' };
     try {

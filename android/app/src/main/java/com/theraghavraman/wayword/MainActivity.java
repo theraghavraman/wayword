@@ -20,6 +20,7 @@ import android.speech.RecognitionListener;
 import android.speech.RecognizerIntent;
 import android.speech.SpeechRecognizer;
 import android.speech.tts.TextToSpeech;
+import android.speech.tts.Voice;
 import android.view.View;
 import android.view.WindowInsets;
 import android.view.WindowInsetsController;
@@ -38,6 +39,7 @@ import org.json.JSONException;
 import org.json.JSONObject;
 
 import java.io.ByteArrayInputStream;
+import java.io.File;
 import java.io.IOException;
 import java.util.Collections;
 import java.util.List;
@@ -60,7 +62,9 @@ public class MainActivity extends Activity {
     private volatile TextToSpeech tts;
     private volatile boolean ttsReady;
     private SpeechRecognizer recognizer;
+    private Saves saves;
     private String micLanguage;
+    private boolean micOnline;
     private int micRequest;
 
     @Override
@@ -90,6 +94,7 @@ public class MainActivity extends Activity {
             getWindow().setNavigationBarColor(Color.TRANSPARENT);
         }
         warnIfWebViewIsOld();
+        saves = new Saves(new File(getFilesDir(), "save"));
         tts = new TextToSpeech(this, status -> {
             ttsReady = status == TextToSpeech.SUCCESS;
             js("window.dispatchEvent(new Event('wayword-voices'))");
@@ -208,17 +213,47 @@ public class MainActivity extends Activity {
         super.onDestroy();
     }
 
+    /** Some voices are made on a server. If the phone also has one of its own for this language, use that. */
+    private void preferPhoneVoice(Locale locale) {
+        try {
+            Voice now = tts.getVoice();
+            if (now == null || !now.isNetworkConnectionRequired()) return;
+            for (Voice v : tts.getVoices()) {
+                if (!v.isNetworkConnectionRequired() && v.getLocale().getLanguage().equals(locale.getLanguage())
+                    && !v.getFeatures().contains(TextToSpeech.Engine.KEY_FEATURE_NOT_INSTALLED)) {
+                    tts.setVoice(v);
+                    return;
+                }
+            }
+        } catch (RuntimeException ignored) { } // some speech engines cannot list their voices
+    }
+
     /* ---------- microphone ---------- */
 
-    private void startListening(String language, int request) {
+    /** Without online, only recognition that runs on the phone itself is used, so the recording never leaves it. */
+    private void startListening(String language, int request, boolean online) {
         micLanguage = language;
+        micOnline = online;
         micRequest = request;
         if (checkSelfPermission(Manifest.permission.RECORD_AUDIO) != PackageManager.PERMISSION_GRANTED) {
             requestPermissions(new String[]{Manifest.permission.RECORD_AUDIO}, REQ_MIC);
             return;
         }
+        listen(language, online, onPhone());
+    }
+
+    private boolean onPhone() {
+        return Build.VERSION.SDK_INT >= 31 && SpeechRecognizer.isOnDeviceRecognitionAvailable(this);
+    }
+
+    private void listen(String language, boolean online, boolean onPhone) {
         closeRecognizer();
-        recognizer = SpeechRecognizer.createSpeechRecognizer(this);
+        if (onPhone && Build.VERSION.SDK_INT >= 31) recognizer = SpeechRecognizer.createOnDeviceSpeechRecognizer(this);
+        else if (online && SpeechRecognizer.isRecognitionAvailable(this)) recognizer = SpeechRecognizer.createSpeechRecognizer(this);
+        else {
+            heard(null, "unavailable");
+            return;
+        }
         recognizer.setRecognitionListener(new RecognitionListener() {
             @Override
             public void onResults(Bundle results) {
@@ -230,6 +265,12 @@ public class MainActivity extends Activity {
             @Override
             public void onError(int error) {
                 closeRecognizer();
+                // Codes 12 and 13: the phone does not know this language, or has not downloaded it.
+                if (onPhone && (error == 12 || error == 13)) {
+                    if (online) listen(language, true, false);
+                    else heard(null, "language");
+                    return;
+                }
                 heard(null, error == SpeechRecognizer.ERROR_INSUFFICIENT_PERMISSIONS ? "not-allowed"
                     : error == SpeechRecognizer.ERROR_NO_MATCH || error == SpeechRecognizer.ERROR_SPEECH_TIMEOUT
                     ? "nothing" : "unavailable");
@@ -268,7 +309,7 @@ public class MainActivity extends Activity {
     public void onRequestPermissionsResult(int code, String[] permissions, int[] results) {
         super.onRequestPermissionsResult(code, permissions, results);
         if (code != REQ_MIC || micLanguage == null) return;
-        if (results.length > 0 && results[0] == PackageManager.PERMISSION_GRANTED) startListening(micLanguage, micRequest);
+        if (results.length > 0 && results[0] == PackageManager.PERMISSION_GRANTED) startListening(micLanguage, micRequest, micOnline);
         else heard(null, "not-allowed");
     }
 
@@ -291,6 +332,7 @@ public class MainActivity extends Activity {
                         locale.getDisplayLanguage(Locale.ENGLISH)), Toast.LENGTH_LONG).show();
                     return;
                 }
+                preferPhoneVoice(locale);
                 tts.setSpeechRate(rate);
                 tts.speak(text, TextToSpeech.QUEUE_FLUSH, null, "wayword");
             });
@@ -304,12 +346,34 @@ public class MainActivity extends Activity {
 
         @JavascriptInterface
         public boolean canListen() {
-            return SpeechRecognizer.isRecognitionAvailable(MainActivity.this);
+            return onPhone();
         }
 
         @JavascriptInterface
-        public void listen(String language, int request) {
-            runOnUiThread(() -> startListening(language, request));
+        public boolean canListenOnline() {
+            return SpeechRecognizer.isRecognitionAvailable(MainActivity.this);
+        }
+
+        /* Progress, kept in the app's private folder. */
+
+        @JavascriptInterface
+        public String loadText(String name) {
+            return saves.read(name);
+        }
+
+        @JavascriptInterface
+        public boolean saveText(String name, String text) {
+            return saves.write(name, text);
+        }
+
+        @JavascriptInterface
+        public boolean removeText(String name) {
+            return saves.remove(name);
+        }
+
+        @JavascriptInterface
+        public void listen(String language, int request, boolean online) {
+            runOnUiThread(() -> startListening(language, request, online));
         }
 
         /** Colours behind the status bar and the navigation bar, and whether their icons are dark. */

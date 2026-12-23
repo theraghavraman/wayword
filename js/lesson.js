@@ -10,7 +10,7 @@ let L = null, root = null, leave = () => {}, timer = null;
 export const active = () => !!L;
 const NO_TICKETS = ['practice', 'mistakes', 'listening', 'placement', 'story', 'rush', 'grammar'];
 const cost = () => !S.relaxed && !NO_TICKETS.includes(L.mode) && L.mode !== 'skip';
-const abilities = () => ({ listen: S.listening && canHear(course().tts), speak: S.speaking && canSpeak() && !course().quiet });
+const abilities = () => ({ listen: S.listening && canHear(course().tts), speak: S.speaking && !course().quiet && canSpeak(course().tts, S.online) });
 const spoken = (e) => e.lang === course().lang; // the answer is in the language being learned
 const beep = (k) => { if (S.sound) sfx[k](); };
 const NAMES = { lesson: '', mastery: 'Mastery run: no hints', terminus: 'Terminus test', practice: 'Review', mistakes: 'Mistakes', listening: 'Listening', skip: 'Skip ahead: 3 misses allowed', placement: 'Finding your stop', grammar: 'Grammar' };
@@ -196,9 +196,9 @@ function pair(btn) {
 async function mic() {
   const b = $('[data-act=mic]', root), h = $('[data-heard]', root), e = ex(), c = course(); hush();
   b.disabled = true; b.classList.add('live'); h.textContent = 'Listening';
-  const out = await listenOnce(c.tts); if (L?.queue?.[L.at] !== e || L.state !== 'ask') return;
+  const out = await listenOnce(c.tts, S.online); if (L?.queue?.[L.at] !== e || L.state !== 'ask') return;
   b.disabled = false; b.classList.remove('live');
-  if (!out.heard) { h.textContent = out.error === 'not-allowed' ? `The microphone is blocked. Allow it in ${native ? 'your phone\'s settings for Wayword' : 'your browser'}, or skip this one.` : 'Nothing came through. Try again, or skip this one.'; return; }
+  if (!out.heard) { h.textContent = out.error === 'not-allowed' ? `The microphone is blocked. Allow it in ${native ? 'your phone\'s settings for Wayword' : 'your browser'}, or skip this one.` : out.error === 'language' ? `This phone cannot recognise ${c.name} by itself. Skip this one, and no more will come.` : out.error === 'unavailable' ? 'Speech recognition is not working right now. You can skip this one.' : 'Nothing came through. Try again, or skip this one.'; return; }
   const words = (t) => (c.joined ? [...norm(t, c.lang)] : norm(t, c.lang).split(' ')), want = words(e.answers[0]);
   const scores = out.heard.map((t) => { if (grade(t, e.answers, c.lang, { roman: c.roman }).ok) return 1; const g = words(t); return want.filter((w) => g.includes(w)).length / want.length; }), score = Math.max(...scores); // the phone may offer several guesses: use the closest
   h.textContent = `Heard: ${out.heard[scores.indexOf(score)]}`;

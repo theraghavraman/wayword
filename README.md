@@ -37,6 +37,18 @@ Then open http://127.0.0.1:8797. After the first visit it also works offline, fo
 
 To put it on a phone, host this folder on any HTTPS static host, open it there and choose "Add to Home Screen".
 
+## Your data
+
+There is no server and no account. Progress stays on the device, and nothing is sent anywhere.
+
+- **Android:** the app has no internet permission, so Android itself stops it from sending anything. Progress is a file in the app's private folder. It is written in full before it replaces the old one, so a crash or an empty battery cannot leave half a file, and there is a second copy from the last start. It is kept out of Google's cloud backup. Moving straight from an old phone to a new one is allowed.
+- **Browser:** progress is in the browser's own storage, also with a second copy. A rule in `index.html` blocks the page from loading anything from another address.
+- **Speaking exercises** use recognition that runs on the phone itself (Android 12 and later, if the phone has it for that language). Online recognition is off unless the learner turns it on in Options, which says that it sends the recording to a company.
+- **Voices** come from the phone's text-to-speech app, which is separate from Wayword. If a language only has an online voice there, that app fetches it, sending the sentence that is read out.
+- Uninstalling the app deletes the progress, unless "Keep app data" is ticked. The code under Options, "Copy progress code", brings it back or moves it to another device.
+
+`android/check-saves.sh` tests the saving without a phone: it kills a saving program at random moments and checks that every save is whole.
+
 ## Android app
 
 `android/` wraps the same files in a small Java shell. It adds what Android's web view lacks: text to speech, the microphone and a Back button that steps out of lessons. The files are copied in at build time, so there is only one copy to edit.
@@ -45,7 +57,7 @@ Build it with `npm run apk`, which runs the tests and writes `wayword-<version>.
 
 The signing key is read from `~/Downloads/wayword-signing`. Back that folder up and never replace it: an APK signed with a different key will not install over an existing one.
 
-With an emulator running, `python3 android/walkthrough.py wayword-1.2.1.apk` installs the app, uses it like a new learner, opens every newer language and saves screenshots. Add `screens wayword-1.0.0.apk` to also check that updating from that version keeps progress. It only touches emulators, never a connected phone.
+With an emulator running, `python3 android/walkthrough.py wayword-1.2.2.apk` installs the app, uses it like a new learner, opens every newer language and saves screenshots. Add `screens wayword-1.0.0.apk` to also check that updating from that version keeps progress. It only touches emulators, never a connected phone.
 
 ## Test it
 
@@ -70,7 +82,8 @@ The tests check that every hand-written word (and at least 97% of the words in t
 | `js/app.js` | Screens, navigation and events |
 | `js/art.js` | All artwork, drawn as SVG |
 | `js/audio.js` | Speech, speech recognition and sounds |
-| `js/store.js` | Saving, and progress codes for moving between devices |
+| `js/store.js` | Saving on the device, second copies, and progress codes for moving between devices |
+| `android/.../Saves.java` | Writes the progress file on Android so that it is never half written |
 | `tools/` | Builds `js/data/` from the downloaded collections |
 | `credits/` | Where the words and sentences come from, and their licences |
 
@@ -98,6 +111,5 @@ The word and sentence lists in `js/data/` are built from open collections and ma
 
 - The course content has not been checked by fluent speakers. The long units are chosen by a program from sentences written by volunteers, so some odd meanings and translations remain. "Mine means the same" lets a learner overrule a wrong mark.
 - Latin has no speaking exercises, because phones do not recognise it, and few devices have a Latin voice.
-- Progress is saved in the browser. There are no accounts or servers.
 - The other travellers in the league are simulated, and the app says so.
-- Listening uses the voices installed on the device. Speaking uses the browser's speech recognition, which may send audio to the browser maker.
+- Listening uses the voices installed on the device.

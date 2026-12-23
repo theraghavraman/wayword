@@ -24,8 +24,8 @@ android {
         minSdk 26
         targetSdk 35
         // Raise both for every APK you hand out: Android refuses to install a lower versionCode over a higher one.
-        versionCode 4
-        versionName "1.2.1"
+        versionCode 5
+        versionName "1.2.2"
     }
 
     sourceSets.main.assets.srcDir webAssets

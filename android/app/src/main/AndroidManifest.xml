@@ -1,8 +1,7 @@
 <?xml version="1.0" encoding="utf-8"?>
 <manifest xmlns:android="http://schemas.android.com/apk/res/android">
 
-    <!-- Internet: only the lettering is fetched online; lessons are inside the app. -->
-    <uses-permission android:name="android.permission.INTERNET" />
+    <!-- There is no INTERNET permission on purpose: Android then blocks the app from sending anything anywhere. -->
     <!-- Microphone: speaking exercises. Asked for the first time one is used. -->
     <uses-permission android:name="android.permission.RECORD_AUDIO" />
     <uses-permission android:name="android.permission.VIBRATE" />
@@ -20,10 +19,17 @@
 
     <application
         android:allowBackup="true"
+        android:dataExtractionRules="@xml/data_extraction_rules"
+        android:fullBackupContent="@xml/backup_rules"
+        android:hasFragileUserData="true"
         android:icon="@mipmap/ic_launcher"
         android:roundIcon="@mipmap/ic_launcher_round"
         android:label="@string/app_name"
         android:theme="@style/AppTheme">
+
+        <!-- Android's web view may send usage figures and check addresses with Google. Both are switched off. -->
+        <meta-data android:name="android.webkit.WebView.MetricsOptOut" android:value="true" />
+        <meta-data android:name="android.webkit.WebView.EnableSafeBrowsing" android:value="false" />
 
         <!-- uiMode is left out on purpose: the activity restarts on a light/dark change so the page follows it. -->
         <activity

@@ -1,11 +1,11 @@
 // Screens, navigation and events.
-import { S, save, reset, savedLesson, saveLesson, exportCode, importCode } from './store.js';
+import { S, save, reset, savedLesson, saveLesson, exportCode, importCode, trouble } from './store.js';
 import * as P from './progress.js';
 import { LANGS } from './content.js';
 import { loadCourse, LEVELS } from './course.js';
 import { shuffle } from './engine.js';
 import * as Play from './lesson.js';
-import { say, canHear, canSpeak, sfx, native } from './audio.js';
+import { say, canHear, speechKind, sfx, native } from './audio.js';
 import { icon, snail, sticker, scene, poster, picture } from './art.js';
 import { $, esc, course, hinted, showHint, hideHint, toast, ask, plural } from './ui.js';
 
@@ -60,7 +60,7 @@ function unitLine(u, base) {
   let d = `M${xs[0]} ${H / 2}`;
   for (let i = 1; i < xs.length; i++) { const y0 = (i - 0.5) * H, y1 = (i + 0.5) * H, dx = xs[i] - xs[i - 1]; d += dx ? `V${y0 + 22}L${xs[i]} ${y0 + 22 + Math.abs(dx)}V${y1}` : `V${y1}`; }
   const doneN = u.stops.filter((s) => P.isDone(c, s.id)).length;
-  const cur = P.currentStop(co, c), saved = savedLesson();
+  const cur = P.currentStop(co, c), saved = unfinished();
   const ICON = { lesson: 'words', parcel: 'parcel', story: 'story', grammar: 'note', terminus: 'flag' };
   return `<div class="line" style="height:${H * u.stops.length}px"><svg width="${W}" height="${H * u.stops.length}" aria-hidden="true"><path class="bed" d="${d}"/><path class="run" d="${d}" pathLength="${u.stops.length - 1}" stroke-dasharray="${Math.max(0, doneN - (doneN === u.stops.length ? 1 : 0))} 99"/></svg>
     <ol>${u.stops.map((s, i) => { const st = P.stopState(co, c, s); const sub = { lesson: st === 'done' ? 'Done. Ride again for mastery' : st === 'mastered' ? 'Mastered' : 'Lesson', parcel: st === 'locked' || st === 'current' ? 'Parcel with stamps' : 'Collected', story: u.more ? 'Reading' : 'Story', grammar: 'Grammar', terminus: st === 'done' || st === 'mastered' ? 'Passed' : 'Unit test' }[s.type];
@@ -153,12 +153,13 @@ function meView() {
     <h2>Suitcase stickers</h2><ul class="stickers">${P.STICKERS.map((x) => { const on = S.stickers.includes(x.id); return `<li class="${on ? '' : 'off'}">${sticker(x.id, on)}<b>${x.t}</b><small>${x.d}</small></li>`; }).join('')}</ul>`, sideBoard());
 }
 function optionsView() {
+  const kind = speechKind(), online = kind === 'online' || (native && native.canListenOnline());
   const sw = (k, t, d, off) => `<label class="sw"><span><b>${t}</b><small>${d}</small></span><input type="checkbox" id="o-${k}" data-opt="${k}" ${S[k] ? 'checked' : ''} ${off ? 'disabled' : ''}></label>`;
   const seg = (k, vals) => `<div class="seg" role="group">${vals.map(([v, t]) => `<button data-act="seg" data-k="${k}" data-v="${v}" aria-pressed="${String(S[k]) === String(v)}">${t}</button>`).join('')}</div>`;
   shell(`<h1>Options</h1><section class="set"><h2>Learning</h2><div class="sw"><span><b>Daily goal</b></span>${seg('goal', [[10, '10 km'], [20, '20 km'], [40, '40 km'], [60, '60 km']])}</div>
-    ${sw('relaxed', 'Relaxed mode', 'Mistakes never cost tickets')}${sw('listening', 'Listening exercises and speech', canHear(course().tts) ? `Uses the ${course().name} voice on this device` : `No ${course().name} voice found on this device`)}${sw('speaking', 'Speaking exercises', canSpeak() ? native ? 'Uses your phone\'s speech service, which may send audio online' : 'Uses your browser\'s speech recognition, which may send audio to the browser maker' : 'Not available here', !canSpeak())}${course().letters ? sw('roman', 'Show Roman letters', `Pronunciation under ${course().name} words`) : ''}</section>
+    ${sw('relaxed', 'Relaxed mode', 'Mistakes never cost tickets')}${sw('listening', 'Listening exercises and speech', canHear(course().tts) ? `Uses the ${course().name} voice on this device` : `No ${course().name} voice found on this device`)}${sw('speaking', 'Speaking exercises', { phone: 'Your phone recognises your voice by itself. Nothing is sent', online: S.online ? 'Uses online speech recognition' : 'Needs online speech recognition, which is off', none: 'Not available here' }[kind], kind === 'none')}${online ? sw('online', 'Online speech recognition', `Off is private. On sends your voice to the company behind your ${native ? 'phone\'s speech service' : 'browser'}`) : ''}${course().letters ? sw('roman', 'Show Roman letters', `Pronunciation under ${course().name} words`) : ''}</section>
     <section class="set"><h2>App</h2><div class="sw"><span><b>Appearance</b></span>${seg('theme', [['auto', 'Auto'], ['light', 'Light'], ['dark', 'Dark']])}</div>${sw('sound', 'Sound effects', 'Short tones for answers')}</section>
-    <section class="set"><h2>Your progress</h2><p>Everything is saved ${native ? 'on this phone' : 'in this browser'} only. To move it to another device, copy the code here and paste it there.</p><div class="row"><button class="btn small" data-act="export">Copy progress code</button><button class="btn small ghost" data-act="import">Paste a code</button><button class="btn small ghost warn" data-act="reset">Erase everything</button></div><textarea id="code" rows="3" aria-label="Progress code" placeholder="Paste a progress code here, then press Paste a code"></textarea></section>
+    <section class="set"><h2>Your progress</h2><p>Everything is saved ${native ? 'on this phone' : 'in this browser'} only. Nothing is sent anywhere. ${native ? 'Uninstalling the app' : 'Clearing this site\'s data'} deletes it, so copy the code first. The same code moves your progress to another device.</p><div class="row"><button class="btn small" data-act="export">Copy progress code</button><button class="btn small ghost" data-act="import">Paste a code</button><button class="btn small ghost warn" data-act="reset">Erase everything</button></div><textarea id="code" rows="3" aria-label="Progress code" placeholder="Paste a progress code here, then press Paste a code"></textarea></section>
     <section class="set"><h2>About the courses</h2><p>${esc(size())}</p><button class="btn small ghost" data-act="credits">Sources and credits</button></section>`);
 }
 
@@ -203,8 +204,13 @@ function render() {
 function play(opts) { document.body.dataset.view = 'play'; hideHint(); Play.start(app, opts, back); }
 function back() { if (!S.onboarded) { S.onboarded = true; save(); } render(); if (view() === 'line') requestAnimationFrame(toHere); }
 
+/** The lesson that was left half way, if this version of the course still has everything in it. */
+function unfinished() {
+  const l = savedLesson(), co = course();
+  return l && l.lang === S.lang && co.byStop.has(l.stop) && l.queue[l.at || 0] && l.queue.every((e) => e && (!e.item || co.items.has(e.item))) ? l : null;
+}
 async function openStop(id) {
-  const co = course(), c = mine(), s = co.byStop.get(id), st = P.stopState(co, c, s), saved = savedLesson();
+  const co = course(), c = mine(), s = co.byStop.get(id), st = P.stopState(co, c, s), saved = unfinished();
   if (st === 'locked') return toast('Finish the stops before this one first.');
   if (s.type === 'parcel') {
     if (st !== 'current') return toast('You already collected this parcel.');
@@ -288,7 +294,13 @@ const voicesReady = () => { if (!Play.active() && S.onboarded && ['practice', 'w
 globalThis.speechSynthesis?.addEventListener?.('voiceschanged', voicesReady); addEventListener('wayword-voices', voicesReady);
 
 if ('scrollRestoration' in history) history.scrollRestoration = 'manual';
-if (S.lang && !LANGS[S.lang]) S.lang = 'es';
-async function boot() { if (S.lang && !await ready(S.lang)) return stuck(S.lang); render(); }
-boot();
+// Saving: say so if it fails, and take over what another browser tab has saved.
+const FULL = () => `Your progress could not be saved. ${native ? 'The phone' : 'This device'} may be out of space.`;
+addEventListener('wayword-unsaved', () => toast(FULL()));
+addEventListener('wayword-changed', () => { if (!Play.active() && S.onboarded && !document.querySelector('dialog[open]')) render(); });
+async function boot() { if (S.lang && !LANGS[S.lang]) S.lang = 'es'; if (S.lang && !await ready(S.lang)) return stuck(S.lang); render(); }
+boot().then(() => {
+  if (trouble === 'recovered') toast('The last save was damaged, so the copy before it was used.');
+  if (trouble === 'lost') toast('Your saved progress could not be read. The damaged copy was kept on this device.');
+});
 if (!native && 'serviceWorker' in navigator && self === top && location.protocol.startsWith('http')) navigator.serviceWorker.register('sw.js').catch(() => {});
