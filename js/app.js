@@ -1,0 +1,294 @@
+// Screens, navigation and events.
+import { S, save, reset, savedLesson, saveLesson, exportCode, importCode } from './store.js';
+import * as P from './progress.js';
+import { LANGS } from './content.js';
+import { loadCourse, LEVELS } from './course.js';
+import { shuffle } from './engine.js';
+import * as Play from './lesson.js';
+import { say, canHear, canSpeak, sfx, native } from './audio.js';
+import { icon, snail, sticker, scene, poster, picture } from './art.js';
+import { $, esc, course, hinted, showHint, hideHint, toast, ask, plural } from './ui.js';
+
+const app = $('#app');
+const TABS = [['line', 'Line', 'map'], ['practice', 'Practice', 'practice'], ['words', 'Words', 'words'], ['league', 'League', 'board'], ['kiosk', 'Kiosk', 'kiosk'], ['me', 'Me', 'me']];
+const now = () => Date.now();
+const today = () => P.dayKey(now());
+const mine = () => P.courseOf(S);
+const left = (ms) => { const m = Math.ceil(ms / 60000); return m >= 60 ? `${Math.floor(m / 60)} h ${m % 60} min` : `${m} min`; };
+
+/* ---------- loading a course ---------- */
+// A course is one to three megabytes of text. Inside the Android app it is always there; on the web it may have to be fetched.
+async function ready(lang) {
+  const wait = setTimeout(() => toast(`Getting ${LANGS[lang].name} ready`), 400);
+  try { await loadCourse(lang); return true; } catch { return false; } finally { clearTimeout(wait); }
+}
+function stuck(lang) {
+  document.body.dataset.view = 'onboard';
+  app.innerHTML = `<section class="setup">${snail({ mood: 'sad', cls: 'mid' })}<h1>${LANGS[lang].name} did not load</h1><p>Check your internet connection, then try again. Your progress is safe.</p><button class="btn" data-act="retry">Try again</button></section>`;
+}
+
+/* ---------- onboarding ---------- */
+let step = 0;
+function onboard() {
+  document.body.dataset.view = 'onboard'; bars();
+  const langCard = ([k, l]) => `<button class="lang" data-act="setlang" data-k="${k}" data-tone="${l.color}"><strong lang="${k}">${l.hello}</strong><span>${l.name}</span></button>`;
+  const steps = [
+    () => `<section class="welcome">${poster()}<div class="intro"><h1>Wayword</h1><p>Learn a language one stop at a time, with a snail who is never in a hurry.</p><button class="btn inv" data-act="step">Get on board</button></div>${snail({ mood: 'happy', cls: 'guide', stickers: ['three', 'gold', 'line'] })}</section>`,
+    () => `<section class="setup"><h1>Where to?</h1><p>Pick a language. You can add others later.</p><div class="langs">${Object.entries(LANGS).map(langCard).join('')}</div></section>`,
+    () => `<section class="setup"><h1>How far each day?</h1><p>A lesson is about 15 km and takes three or four minutes.</p><div class="opts">${[[10, 'A short hop', 'One lesson'], [20, 'A steady ride', 'One or two lessons'], [40, 'The scenic route', 'Three lessons'], [60, 'Express', 'Four or five lessons']].map(([n, a, b]) => `<button class="opt two" data-act="setgoal" data-n="${n}"><span>${a}<small>${b}</small></span><b>${n} km</b></button>`).join('')}</div></section>`,
+    () => `<section class="setup">${snail({ cls: 'mid' })}<h1>Know any ${course().name} yet?</h1><div class="opts"><button class="opt two" data-act="fresh"><span>I am new to it<small>Start at the first stop</small></span></button><button class="opt two" data-act="place"><span>I know some<small>A test from A1 to B2 finds your stop</small></span></button></div></section>`,
+  ];
+  app.innerHTML = steps[step]();
+  scrollTo(0, 0);
+}
+
+/* ---------- shell ---------- */
+const view = () => { const h = location.hash.slice(1); return [...TABS.map((t) => t[0]), 'options'].includes(h) ? h : 'line'; };
+function shell(html, side = '') {
+  const v = view(), l = LANGS[S.lang];
+  document.body.dataset.view = 'main';
+  app.innerHTML = `<nav class="tabs" aria-label="Main"><a class="brand" href="#line">${snail({ hat: S.hat })}<span>Wayword</span></a>${TABS.map(([id, t, i]) => `<a href="#${id}" ${v === id ? 'aria-current="page"' : ''}>${icon(i)}<span>${t}</span></a>`).join('')}</nav>
+    <div class="page"><header class="top"><button data-act="langs" aria-label="Change language, now ${l.name}"><b lang="${S.lang}">${l.own}</b>${icon('swap', 18)}</button>
+      <a href="#me" title="Days in motion">${icon('flame', 20)}<b>${S.streak.n}</b></a><a href="#kiosk" title="Stamps">${icon('stamp', 20)}<b>${S.stamps}</b></a><button data-act="tickets" title="Tickets">${icon('ticket', 20)}<b>${S.relaxed ? '∞' : S.tickets.n}</b></button><a href="#options" aria-label="Options">${icon('gear', 20)}</a></header>
+      <main class="body ${side ? 'with' : ''}"><div class="main">${html}</div>${side ? `<aside>${side}</aside>` : ''}</main></div>`;
+}
+
+/* ---------- the line ---------- */
+const X = [0, 1, 1, 0, -1, -1, 0, 1];
+function unitLine(u, base) {
+  const c = mine(), co = course(), H = 92, W = 168, xs = u.stops.map((_, i) => 84 + X[(i + base) % 8] * 34);
+  let d = `M${xs[0]} ${H / 2}`;
+  for (let i = 1; i < xs.length; i++) { const y0 = (i - 0.5) * H, y1 = (i + 0.5) * H, dx = xs[i] - xs[i - 1]; d += dx ? `V${y0 + 22}L${xs[i]} ${y0 + 22 + Math.abs(dx)}V${y1}` : `V${y1}`; }
+  const doneN = u.stops.filter((s) => P.isDone(c, s.id)).length;
+  const cur = P.currentStop(co, c), saved = savedLesson();
+  const ICON = { lesson: 'words', parcel: 'parcel', story: 'story', grammar: 'note', terminus: 'flag' };
+  return `<div class="line" style="height:${H * u.stops.length}px"><svg width="${W}" height="${H * u.stops.length}" aria-hidden="true"><path class="bed" d="${d}"/><path class="run" d="${d}" pathLength="${u.stops.length - 1}" stroke-dasharray="${Math.max(0, doneN - (doneN === u.stops.length ? 1 : 0))} 99"/></svg>
+    <ol>${u.stops.map((s, i) => { const st = P.stopState(co, c, s); const sub = { lesson: st === 'done' ? 'Done. Ride again for mastery' : st === 'mastered' ? 'Mastered' : 'Lesson', parcel: st === 'locked' || st === 'current' ? 'Parcel with stamps' : 'Collected', story: u.more ? 'Reading' : 'Story', grammar: 'Grammar', terminus: st === 'done' || st === 'mastered' ? 'Passed' : 'Unit test' }[s.type];
+    const res = saved?.stop === s.id && saved.lang === S.lang;
+    return `<li style="top:${i * H}px;--x:${xs[i]}px"><button class="stop ${st} ${s.type}" data-act="stop" data-id="${s.id}" ${st === 'locked' ? 'aria-disabled="true"' : ''}><i>${st === 'mastered' ? icon('star', 22) : st === 'done' ? icon('check', 22) : st === 'locked' ? icon('lock', 18) : icon(ICON[s.type], 22)}</i><span><b>${esc(s.title)}</b><small>${res ? 'In progress' : sub}</small></span>${cur?.id === s.id ? `<em>${res ? 'Resume' : 'Start'}</em>` : ''}</button>${cur?.id === s.id ? snail({ hat: S.hat, stickers: S.stickers, cls: 'here' }) : ''}</li>`; }).join('')}</ol></div>`;
+}
+// A course has up to 280 units, so one level is shown at a time and only the unit you are in, or one you open, shows its stops.
+let level = null, opened = null;
+function unitView(u, cur) {
+  const c = mine(), n = u.stops.filter((s) => P.isDone(c, s.id)).length, locked = cur && u.id > cur.unit, all = n === u.stops.length;
+  const where = `Unit ${u.id + 1}${locked ? '' : all ? ', finished' : `, ${n} of ${u.stops.length} stops`}`;
+  if (opened !== u.id) return `<section class="unit shut ${locked ? 'locked' : ''}" data-tone="${u.color}" id="u${u.id}"><button data-act="unit" data-u="${u.id}" aria-expanded="false"><i>${all ? icon('check', 20) : locked ? icon('lock', 16) : u.id + 1}</i><span><b>${esc(u.title)}</b><small>${where}</small></span>${icon('next', 20)}</button></section>`;
+  return `<section class="unit ${locked ? 'locked' : ''}" data-tone="${u.color}" id="u${u.id}"><header>${scene(u.scene, u.color)}<div><h2>${esc(u.title)}</h2><p>${where}</p></div><div class="acts"><button class="chip" data-act="notes" data-u="${u.id}">${icon('note', 18)} Travel notes</button>${locked ? `<button class="chip" data-act="skipunit" data-u="${u.id}">Skip to here</button>` : ''}</div></header>${unitLine(u, u.id * 7)}</section>`;
+}
+function lineView() {
+  const co = course(), c = mine(), cur = P.currentStop(co, c), here = co.units[cur ? cur.unit : co.units.length - 1];
+  if (lineView.at !== `${S.lang}${here.id}`) { lineView.at = `${S.lang}${here.id}`; level = here.level; opened = here.id; } // the learner moved on: follow them
+  const units = co.units.filter((u) => u.level === level);
+  const tabs = LEVELS.map((lv) => { const us = co.units.filter((u) => u.level === lv), n = us.filter((u) => u.stops.every((s) => P.isDone(c, s.id))).length; return `<button data-act="level" data-k="${lv}" aria-pressed="${lv === level}"><b>${lv}</b><small>${n ? `${n} of ${us.length}` : plural(us.length, 'unit')}</small></button>`; }).join('');
+  const end = cur ? '' : `<section class="over">${snail({ mood: 'cheer', hat: S.hat })}<h2>You reached the end of the line</h2><p>Go back for mastery stars, or keep your words fresh in Practice.</p></section>`;
+  shell(`<div class="levels" role="group" aria-label="Level">${tabs}</div>${end}${units.map((u) => unitView(u, cur)).join('')}`, sideBoard());
+  if (!lineView.seen && cur && c.km) { lineView.seen = true; toHere(); }
+}
+const toHere = () => ($('.snail.here', app) || $('.unit:not(.shut)', app))?.scrollIntoView({ block: 'center' });
+function questList() {
+  const q = P.dailyQuests(S.quests.day);
+  return `<ul class="quests">${q.map((x) => { const p = Math.min(x.n, S.quests.prog[x.k] || 0), got = S.quests.claimed.includes(x.id); return `<li><div><b>${x.t}</b><span>${p} of ${x.n}</span></div><div class="meter"><i style="width:${p / x.n * 100}%"></i></div>${got ? `<small>Collected ${x.pay} stamps</small>` : p >= x.n ? `<button class="btn small" data-act="claim" data-i="${x.id}">Collect ${x.pay} stamps</button>` : ''}</li>`; }).join('')}</ul>`;
+}
+function sideBoard() {
+  const km = S.days[today()] || 0;
+  return `<section class="panel day"><h2>Today</h2><p class="huge">${km}<span> of ${S.goal} km</span></p><div class="meter"><i style="width:${Math.min(100, km / S.goal * 100)}%"></i></div></section><section class="panel"><h2>Itinerary</h2>${questList()}</section>`;
+}
+
+/* ---------- other tabs ---------- */
+function practiceView() {
+  const c = mine(), due = P.dueItems(c, now()).length, seen = Object.keys(c.items).length, hear = S.listening && canHear(course().tts);
+  const row = (act, ic, t, d, off, tone) => `<button class="mode" data-act="${act}" data-tone="${tone}" ${off ? 'disabled' : ''}>${icon(ic, 34)}<span><b>${t}</b><small>${d}</small></span>${icon('next')}</button>`;
+  shell(`<h1>Practice</h1><p>${seen ? `You have met ${plural(seen, 'item')}. ${due ? `${due} ${due === 1 ? 'is' : 'are'} ready to review.` : 'Nothing is due right now.'}` : 'Finish your first lesson, then come back here to keep it fresh.'} A review, mistakes or listening session gives back one ticket.</p>
+    <div class="modes">${row('practice', 'practice', 'Review', !seen ? 'Opens after your first lesson' : due ? 'What you are about to forget, first' : 'Nothing due, so this picks your weakest', !seen, 'rasp')}${row('mistakes', 'swap', 'Mistakes', c.mistakes.length ? `${plural(c.mistakes.length, 'item')} to put right` : 'None waiting', !c.mistakes.length, 'orange')}${row('listening', 'ear', 'Listening', hear ? (seen ? 'Audio only' : 'Opens after your first lesson') : `No ${course().name} voice on this device, or listening is off`, !seen || !hear, 'cobalt')}${row('rush', 'clock', 'Rush hour', S.stats.rush ? `Match pairs for a minute. Best: ${S.stats.rush}` : 'Match pairs for a minute', false, 'teal')}</div>
+    <h2>Stories and readings</h2><div class="modes">${course().units.filter((u) => u.story).map((u) => shelf(u, 'story', u.story.title, 'Read again')).join('')}</div>
+    <h2>Grammar</h2><div class="modes">${course().units.filter((u) => u.grammar).map((u) => shelf(u, 'grammar', u.grammar.title, 'Open again')).join('')}</div>`);
+}
+// A story or grammar page: open once it has been reached on the line.
+function shelf(u, type, title, again) {
+  const s = u.stops.find((x) => x.type === type), ok = P.isDone(mine(), s.id);
+  return `<button class="mode slim" data-act="stop" data-id="${s.id}" data-tone="${u.color}" ${ok ? '' : 'disabled'}>${icon(type === 'story' ? 'story' : 'note', 28)}<span><b>${esc(title)}</b><small>${ok ? again : `${u.level}, opens in unit ${u.id + 1}`}</small></span>${icon('next')}</button>`;
+}
+let q = '', shown = 60;
+function wordRows() {
+  const c = mine(), co = course(), f = q.trim().toLowerCase(), hear = canHear(co.tts);
+  const all = [...co.items.values()].filter((x) => x.kind === 'word' && (f ? `${x.en.join(' ')} ${x.t.join(' ')} ${co.letters ? co.roman(x.t[0]) : ''}`.toLowerCase().includes(f) : c.items[x.id]));
+  if (!all.length) return `<p class="empty">${f ? 'No match.' : 'Words you meet in lessons collect here, with how well you know each one. Search to look up any word in the course.'}</p>`;
+  if (f) { const whole = (s) => ` ${s.toLowerCase()} `.replace(/[,']/g, ' ').includes(` ${f} `), first = (x) => (x.t[0].toLowerCase() === f || x.en[0].toLowerCase().split(/, |^to |^the /).includes(f) ? 0 : whole(x.t[0]) || whole(x.en[0]) ? 1 : x.en.some(whole) ? 2 : 3); all.sort((a, b) => first(a) - first(b)); }
+  const grip = (w) => { const it = c.items[w.id]; if (!it) return `<div class="grip"><small>Unit ${w.unit + 1}</small></div>`;
+    const b = P.strength(c, w.id), due = it.due - now(); return `<div class="grip" role="img" aria-label="Strength ${b} of 6"><span>${[1, 2, 3, 4, 5, 6].map((i) => `<i class="${i <= b ? 'on' : ''}"></i>`).join('')}</span><small>${due <= 0 ? 'Review now' : `In ${plural(Math.ceil(due / P.DAY), 'day')}`}</small></div>`; };
+  return `<ul class="vocab">${all.slice(0, shown).map((w) => `<li>${hear ? `<button class="round" data-act="speakword" data-t="${esc(w.t[0])}" aria-label="Play ${esc(w.t[0])}">${icon('sound')}</button>` : ''}<div><b lang="${co.lang}">${esc(w.t[0])}</b>${co.letters ? `<i>${esc(co.roman(w.t[0]))}</i>` : ''}<span>${esc(w.en[0])}</span></div>${grip(w)}</li>`).join('')}</ul>${all.length > shown ? `<button class="btn ghost wide" data-act="morewords">Show more of ${all.length.toLocaleString()}</button>` : ''}`;
+}
+function wordsView() {
+  const n = Object.keys(mine().items).filter((k) => k[0] === 'w').length, co = course(), total = co.units.reduce((s, u) => s + u.words.length, 0);
+  shell(`<h1>Words</h1><p>You have met ${n.toLocaleString()} of the ${total.toLocaleString()} words in the ${co.name} course.</p><label class="find">${icon('search')}<input id="find" type="search" placeholder="Search all words, in either language" value="${esc(q)}" aria-label="Search words"></label><div data-words>${wordRows()}</div>`);
+}
+function leagueView() {
+  const rows = P.standings(S, now()), end = new Date(`${S.league.week}T00:00:00`); end.setDate(end.getDate() + 7);
+  const res = S.league.result, d = Math.ceil((end - now()) / P.DAY);
+  shell(`<div class="tiers">${P.LEAGUES.map((l, i) => `<span class="${i === S.league.tier ? 'on' : i < S.league.tier ? 'past' : ''}">${l}</span>`).join('')}</div><h1>${P.LEAGUES[S.league.tier]} league</h1><p>${plural(d, 'day')} left. The top five move up. The other travellers are simulated pace-setters, not real people.</p>
+    ${res ? `<p class="news">Last week you came ${ordinal(res.place)}${res.to > res.from ? ` and moved up to ${P.LEAGUES[res.to]}` : res.to < res.from ? ` and moved down to ${P.LEAGUES[res.to]}` : ` and stay in ${P.LEAGUES[res.to]}`}.</p>` : ''}
+    <ol class="board">${rows.map((r, i) => `<li class="${r.you ? 'you' : ''} ${i < 5 ? 'up' : i >= 12 && S.league.tier ? 'down' : ''}"><span>${i + 1}</span><b>${esc(r.name)}${r.you && S.name ? ' (you)' : ''}</b><em>${r.km} km</em></li>`).join('')}</ol>`);
+}
+const ordinal = (n) => n + (['th', 'st', 'nd', 'rd'][n % 100 > 10 && n % 100 < 14 ? 0 : n % 10] || 'th');
+function kioskView() {
+  const item = (id, art, t, d, label, off) => `<li>${art}<div><b>${t}</b><p>${d}</p></div><button class="btn small" data-act="buy" data-k="${id}" ${off ? 'disabled' : ''}>${label}</button></li>`;
+  const boost = S.boostUntil > now();
+  shell(`<h1>Kiosk</h1><p>You have <b>${plural(S.stamps, 'stamp')}</b>. Earn more from the itinerary, parcels, stickers and your daily goal. Nothing here costs real money.</p>
+    <ul class="shop">${item('tickets', icon('ticket', 40), 'Ticket refill', S.relaxed ? 'Relaxed mode is on, so you do not need tickets.' : `You have ${S.tickets.n} of ${P.MAX_TICKETS}.`, S.tickets.n >= P.MAX_TICKETS ? 'Full' : `${P.REFILL_COST} stamps`, S.relaxed || S.tickets.n >= P.MAX_TICKETS || S.stamps < P.REFILL_COST)}
+    ${item('rest', icon('bed', 40), 'Rest pass', `Covers one missed day so your run continues. You hold ${S.streak.rest} of 2.`, S.streak.rest >= 2 ? 'Full' : '90 stamps', S.streak.rest >= 2 || S.stamps < 90)}
+    ${item('boost', icon('clock', 40), 'Tailwind', boost ? `Double distance for ${left(S.boostUntil - now())}.` : 'Double distance for 15 minutes.', boost ? 'Active' : '70 stamps', boost || S.stamps < 70)}</ul>
+    <h2>Dress Manto</h2><ul class="wardrobe">${P.HATS.map((h) => { const own = S.hats.includes(h.id); return `<li>${snail({ hat: h.id })}<b>${h.t}</b><button class="btn small ${own ? 'ghost' : ''}" data-act="buy" data-k="${h.id}" ${!own && S.stamps < h.cost ? 'disabled' : ''}>${own ? (S.hat === h.id ? 'Take off' : 'Wear') : `${h.cost} stamps`}</button></li>`; }).join('')}</ul>`);
+}
+let month = 0;
+function calendar() {
+  const d = new Date(); d.setDate(1); d.setMonth(d.getMonth() + month); const y = d.getFullYear(), m = d.getMonth(), pad = (d.getDay() + 6) % 7, n = new Date(y, m + 1, 0).getDate();
+  return `<div class="cal"><header><button class="round" data-act="month" data-d="-1" aria-label="Previous month">${icon('next')}</button><b>${d.toLocaleDateString('en', { month: 'long', year: 'numeric' })}</b><button class="round" data-act="month" data-d="1" aria-label="Next month" ${month >= 0 ? 'disabled' : ''}>${icon('next')}</button></header><div class="grid">${['M', 'T', 'W', 'T', 'F', 'S', 'S'].map((x) => `<small>${x}</small>`).join('')}${'<i></i>'.repeat(pad)}${Array.from({ length: n }, (_, i) => { const k = P.dayKey(new Date(y, m, i + 1, 12)), km = S.days[k] || 0; return `<span class="${km >= S.goal ? 'full' : km ? 'some' : S.streak.used.includes(k) ? 'rest' : ''} ${k === today() ? 'now' : ''}" title="${km} km">${i + 1}</span>`; }).join('')}</div></div>`;
+}
+function meView() {
+  const week = Array.from({ length: 7 }, (_, i) => { const d = new Date(); d.setHours(12); d.setDate(d.getDate() - 6 + i); return [d.toLocaleDateString('en', { weekday: 'short' }), S.days[P.dayKey(d)] || 0]; }), max = Math.max(S.goal, ...week.map((w) => w[1]));
+  const words = Object.values(S.courses).reduce((n, c) => n + Object.keys(c.items).filter((k) => k[0] === 'w').length, 0);
+  shell(`<section class="passport"><div><h1>${esc(S.name || 'Traveller')}</h1><p>Learning ${Object.keys(S.courses).filter((k) => LANGS[k]).map((k) => LANGS[k].name).join(', ')}</p><button class="chip" data-act="rename">Change name</button></div>${snail({ hat: S.hat, stickers: S.stickers, mood: S.streak.n ? 'happy' : 'sleep' })}</section>
+    <dl class="figs four"><div><dd>${S.streak.n}</dd><dt>Days in motion, best ${S.streak.best}</dt></div><div><dd>${S.km.toLocaleString()}</dd><dt>Kilometres</dt></div><div><dd>${words}</dd><dt>Words met</dt></div><div><dd>${S.stats.perfect}</dd><dt>Perfect runs</dt></div></dl>
+    <div class="cols"><section><h2>Last seven days</h2><div class="week" style="--goal:${S.goal / max * 100}%">${week.map(([d, k]) => `<div><b>${k || ''}</b><span><i style="height:${k / max * 100}%" class="${k >= S.goal ? 'full' : k ? '' : 'none'}"></i></span><small>${d}</small></div>`).join('')}</div><p class="soft">The dashed line is your ${S.goal} km goal.</p></section><section><h2>Calendar</h2>${calendar()}</section></div>
+    <h2>Suitcase stickers</h2><ul class="stickers">${P.STICKERS.map((x) => { const on = S.stickers.includes(x.id); return `<li class="${on ? '' : 'off'}">${sticker(x.id, on)}<b>${x.t}</b><small>${x.d}</small></li>`; }).join('')}</ul>`, sideBoard());
+}
+function optionsView() {
+  const sw = (k, t, d, off) => `<label class="sw"><span><b>${t}</b><small>${d}</small></span><input type="checkbox" id="o-${k}" data-opt="${k}" ${S[k] ? 'checked' : ''} ${off ? 'disabled' : ''}></label>`;
+  const seg = (k, vals) => `<div class="seg" role="group">${vals.map(([v, t]) => `<button data-act="seg" data-k="${k}" data-v="${v}" aria-pressed="${String(S[k]) === String(v)}">${t}</button>`).join('')}</div>`;
+  shell(`<h1>Options</h1><section class="set"><h2>Learning</h2><div class="sw"><span><b>Daily goal</b></span>${seg('goal', [[10, '10 km'], [20, '20 km'], [40, '40 km'], [60, '60 km']])}</div>
+    ${sw('relaxed', 'Relaxed mode', 'Mistakes never cost tickets')}${sw('listening', 'Listening exercises and speech', canHear(course().tts) ? `Uses the ${course().name} voice on this device` : `No ${course().name} voice found on this device`)}${sw('speaking', 'Speaking exercises', canSpeak() ? native ? 'Uses your phone\'s speech service, which may send audio online' : 'Uses your browser\'s speech recognition, which may send audio to the browser maker' : 'Not available here', !canSpeak())}${course().letters ? sw('roman', 'Show Roman letters', `Pronunciation under ${course().name} words`) : ''}</section>
+    <section class="set"><h2>App</h2><div class="sw"><span><b>Appearance</b></span>${seg('theme', [['auto', 'Auto'], ['light', 'Light'], ['dark', 'Dark']])}</div>${sw('sound', 'Sound effects', 'Short tones for answers')}</section>
+    <section class="set"><h2>Your progress</h2><p>Everything is saved ${native ? 'on this phone' : 'in this browser'} only. To move it to another device, copy the code here and paste it there.</p><div class="row"><button class="btn small" data-act="export">Copy progress code</button><button class="btn small ghost" data-act="import">Paste a code</button><button class="btn small ghost warn" data-act="reset">Erase everything</button></div><textarea id="code" rows="3" aria-label="Progress code" placeholder="Paste a progress code here, then press Paste a code"></textarea></section>
+    <section class="set"><h2>About the courses</h2><p>${esc(size())}</p><button class="btn small ghost" data-act="credits">Sources and credits</button></section>`);
+}
+
+function size() {
+  const co = course(), n = (k) => co.units.reduce((s, u) => s + u[k].length, 0).toLocaleString();
+  return `The ${co.name} course has ${n('words')} words and ${n('sentences')} sentences in ${co.units.length} units, from A1 to B2. Levels are worked out from how common each word is; they are a guide, not a certificate.`;
+}
+const credits = () => ask(`<h2>Sources and credits</h2><div class="credits">
+  <p>The first six units, the stories and the grammar pages were written for Wayword. The longer course is built from open collections. Words and sentences were chosen, shortened and sorted by a program, so odd ones do slip through.</p>
+  <ul><li><b>Sentences and translations:</b> volunteers of Tatoeba (tatoeba.org), CC BY 2.0 France.</li><li><b>Words, meanings and pronunciation:</b> contributors of Wiktionary and Simple English Wiktionary, taken from Kaikki.org (Tatu Ylonen), CC BY-SA 4.0.</li><li><b>Everyday phrases in Hindi, Urdu, Farsi and Greek:</b> MASSIVE 1.1 by Amazon, CC BY 4.0.</li><li><b>How common words are:</b> FrequencyWords by Hermit Dave, from OpenSubtitles, CC BY-SA 4.0.</li></ul>
+  <p>The word and sentence lists made from these are free to share under CC BY-SA 4.0 (creativecommons.org/licenses/by-sa/4.0). The makers of these collections have not checked or endorsed this app.</p></div>`, [{ label: 'Close', act: 'ok' }]);
+
+/* ---------- routing ---------- */
+const VIEWS = { line: lineView, practice: practiceView, words: wordsView, league: leagueView, kiosk: kioskView, me: meView, options: optionsView };
+// Android only: colour the areas behind the status and navigation bars to match the page.
+function bars() {
+  if (!native) return;
+  if (!S.onboarded && step === 0) return native.bars('#d4145a', '#2b0822', false);
+  const dark = S.theme === 'dark' || (S.theme === 'auto' && matchMedia('(prefers-color-scheme: dark)').matches), c = dark ? '#1c0c24' : '#ffffff';
+  native.bars(c, c, !dark);
+}
+// Android only: the Back button. Returns false when there is nothing left to close, and the app steps aside.
+window.waywordBack = () => {
+  const d = [...document.querySelectorAll('dialog[open]')].at(-1);
+  if (d) d.close();
+  else if (Play.active()) Play.act('quit');
+  else if (!S.onboarded && step > 0) { step--; onboard(); }
+  else if (S.onboarded && view() !== 'line') location.hash = 'line';
+  else return false;
+  return true;
+};
+function render() {
+  hideHint(); P.tick(S, now()); save();
+  document.documentElement.dataset.pick = S.theme;
+  if (S.theme === 'auto') { if (render.forced) { delete document.documentElement.dataset.theme; render.forced = false; } } else { document.documentElement.dataset.theme = S.theme; render.forced = true; }
+  bars();
+  if (Play.active()) return;
+  if (!S.onboarded) return onboard();
+  if (!course()) return; // still loading
+  VIEWS[view()]();
+}
+function play(opts) { document.body.dataset.view = 'play'; hideHint(); Play.start(app, opts, back); }
+function back() { if (!S.onboarded) { S.onboarded = true; save(); } render(); if (view() === 'line') requestAnimationFrame(toHere); }
+
+async function openStop(id) {
+  const co = course(), c = mine(), s = co.byStop.get(id), st = P.stopState(co, c, s), saved = savedLesson();
+  if (st === 'locked') return toast('Finish the stops before this one first.');
+  if (s.type === 'parcel') {
+    if (st !== 'current') return toast('You already collected this parcel.');
+    c.done[id] = 1; const n = Math.min(50, 15 + s.unit * 5); S.stamps += n; save(); if (S.sound) sfx.pay();
+    await ask(`<div class="gift">${icon('parcel', 96)}</div><h2>${n} stamps</h2><p>Somebody left this parcel on the platform. It is yours now.</p>`, [{ label: 'Take it', act: 'ok' }]);
+    return back();
+  }
+  if (saved?.stop === id && saved.lang === S.lang && saved.queue?.length) { document.body.dataset.view = 'play'; return Play.resume(app, saved, back); }
+  if (s.type === 'story' || s.type === 'grammar') return play({ mode: s.type, stop: id, unit: s.unit });
+  const go = (mode) => { if (!S.relaxed && S.tickets.n === 0) return tickets(); play({ mode, stop: id, unit: s.unit, lesson: s.lesson }); };
+  if (s.type === 'terminus' || st === 'current') return go(s.type === 'terminus' ? 'terminus' : 'lesson');
+  const a = await ask(`${snail({ hat: S.hat, stickers: S.stickers })}<h2>${esc(s.title)}</h2><p>A mastery run is all typing and listening, with no hints. Finish it to turn this stop gold.</p>`, [{ label: 'Mastery run, 20 km or more', act: 'mastery' }, { label: 'Repeat the lesson', act: 'lesson', kind: 'ghost' }]);
+  if (a) go(a);
+}
+async function tickets() {
+  P.tick(S, now()); const wait = P.nextTicketIn(S, now());
+  const a = await ask(`${snail({ mood: S.tickets.n ? 'happy' : 'sad', hat: S.hat })}<h2>${S.relaxed ? 'Relaxed mode is on' : `${S.tickets.n} of ${P.MAX_TICKETS} tickets`}</h2><p>${S.relaxed ? 'Mistakes do not cost anything.' : `A mistake in a lesson punches one ticket. ${wait ? `The next one arrives in ${left(wait)}.` : 'You are full.'} Practice gives one back.`}</p>`,
+    [{ label: 'Practise', act: 'practice' }, { label: S.relaxed ? 'Use tickets again' : 'Turn on relaxed mode', act: 'relax', kind: 'ghost' }]);
+  if (a === 'practice') location.hash = 'practice'; else if (a === 'relax') { S.relaxed = !S.relaxed; save(); render(); }
+}
+async function langs() {
+  const d = await ask(`<h2>Your languages</h2>`, Object.entries(LANGS).map(([k, l]) => ({ label: `${l.name}${S.courses[k]?.km ? `, ${S.courses[k].km}\u00a0km` : ''}${k === S.lang ? ' (now)' : ''}`, act: k, kind: k === S.lang ? '' : 'ghost' })));
+  if (!d || d === S.lang) return;
+  if (!await ready(d)) return toast(`${LANGS[d].name} did not load. Check your connection and try again.`);
+  S.lang = d; mine(); lineView.seen = false; q = ''; save(); location.hash = 'line'; render();
+}
+async function rename() {
+  const d = document.createElement('dialog'); d.className = 'sheet';
+  d.innerHTML = `<form method="dialog"><h2>What should the board call you?</h2><input id="name" maxlength="20" value="${esc(S.name)}" autocomplete="off" aria-label="Name"><div class="stack"><button class="btn" value="ok">Save</button></div></form>`;
+  d.addEventListener('close', () => { if (d.returnValue === 'ok') S.name = $('#name', d).value.trim(); d.remove(); save(); render(); });
+  document.body.append(d); d.showModal(); $('#name', d).select();
+}
+const weakest = (n) => { const c = mine(), due = P.dueItems(c, now()), first = new Set(due); const rest = Object.entries(c.items).filter(([k]) => !first.has(k)).sort((a, b) => a[1].b - b[1].b || a[1].due - b[1].due).map(([k]) => k); return shuffle([...due, ...rest].slice(0, n)); };
+
+const ACT = {
+  step: () => { step++; onboard(); },
+  setlang: async (b) => { const k = b.dataset.k; if (!await ready(k)) return toast(`${LANGS[k].name} did not load. Check your connection and try again.`); S.lang = k; mine(); step = 2; save(); onboard(); },
+  retry: () => boot(),
+  level: (b) => { level = b.dataset.k; opened = null; const u = P.currentStop(course(), mine())?.unit; if (course().units[u]?.level === level) opened = u; render(); scrollTo(0, 0); },
+  unit: (b) => { opened = +b.dataset.u; render(); $(`#u${opened}`)?.scrollIntoView({ block: 'start' }); },
+  morewords: () => { shown += 120; $('[data-words]').innerHTML = wordRows(); },
+  credits,
+  setgoal: (b) => { S.goal = +b.dataset.n; step = 3; save(); onboard(); },
+  fresh: () => { S.onboarded = true; save(); render(); scrollTo(0, 0); },
+  place: () => play({ mode: 'placement' }),
+  stop: (b) => openStop(b.dataset.id),
+  notes: (b) => { const u = course().units[+b.dataset.u]; ask(`<h2>${esc(u.title)}: travel notes</h2>${u.notes.length ? `<ul class="tips">${u.notes.map((n) => `<li>${esc(n)}</li>`).join('')}</ul>` : ''}<table><tbody>${u.words.map((w) => `<tr><td lang="${S.lang}"><b>${esc(w.t[0])}</b>${course().letters ? ` <small>${esc(course().roman(w.t[0]))}</small>` : ''}</td><td>${esc(w.en[0])}</td></tr>`).join('')}</tbody></table>`, [{ label: 'Close', act: 'ok' }]); },
+  skipunit: async (b) => { const u = +b.dataset.u; if (await ask(`${snail({ hat: S.hat })}<h2>Skip to ${esc(course().units[u].title)}?</h2><p>Pass a test on ${esc(course().units[u - 1].title)} with fewer than three misses and everything before this unit is marked as done.</p>`, [{ label: 'Take the test', act: 'go' }])) play({ mode: 'skip', unit: u - 1 }); },
+  tickets, langs, rename,
+  practice: () => play({ mode: 'practice', ids: weakest(12) }),
+  mistakes: () => play({ mode: 'mistakes', ids: mine().mistakes.slice(0, 10) }),
+  listening: () => play({ mode: 'listening', ids: weakest(10) }),
+  rush: () => play({ mode: 'rush' }),
+  claim: (b) => { const n = P.claimQuest(S, +b.dataset.i); if (n) { save(); if (S.sound) sfx.pay(); toast(`+${n} stamps`); render(); } },
+  buy: (b) => { if (P.buy(S, b.dataset.k, now())) { save(); if (S.sound) sfx.pay(); render(); } },
+  speakword: (b) => say(b.dataset.t, course().tts),
+  month: (b) => { month = Math.min(0, month + +b.dataset.d); $('.cal', app).outerHTML = calendar(); },
+  seg: (b) => { const { k, v } = b.dataset; S[k] = k === 'goal' ? +v : v; save(); render(); },
+  export: async () => { const code = exportCode(), t = $('#code'); t.value = code; try { await navigator.clipboard.writeText(code); toast('Progress code copied'); } catch { t.select(); toast('Copy the code from the box'); } },
+  import: async () => { const v = $('#code').value; if (!v.trim()) return $('#code').focus(); if (await ask('<h2>Replace your progress?</h2><p>What is saved here will be overwritten by the code.</p>', [{ label: 'Replace it', act: 'go' }])) { if (importCode(v)) { saveLesson(null); toast('Progress restored'); location.hash = 'line'; lineView.at = null; boot(); } else toast('That code is not valid. Copy the whole code and try again.'); } },
+  reset: async () => { if (await ask('<h2>Erase everything?</h2><p>This deletes your progress in every language. It cannot be undone.</p>', [{ label: 'Erase', act: 'go', kind: 'warn' }])) { reset(); step = 0; location.hash = 'line'; render(); } },
+};
+
+document.addEventListener('click', (e) => {
+  const b = e.target.closest('[data-act]');
+  if (!b) return hideHint();
+  if (b.dataset.act === 'hint') return showHint(b);
+  hideHint(); if (b.disabled) return;
+  if (Play.active()) Play.act(b.dataset.act, b); else ACT[b.dataset.act]?.(b);
+});
+document.addEventListener('input', (e) => {
+  if (e.target.id === 'answer') Play.typed(e.target);
+  if (e.target.id === 'find') { q = e.target.value; shown = 60; $('[data-words]').innerHTML = wordRows(); }
+});
+document.addEventListener('change', (e) => { const k = e.target.dataset?.opt; if (k) { S[k] = e.target.checked; save(); render(); } });
+document.addEventListener('keydown', (e) => { if (e.key === 'Escape') hideHint(); Play.key(e); });
+addEventListener('scroll', hideHint, { passive: true });
+addEventListener('hashchange', () => { if (!Play.active()) { render(); scrollTo(0, 0); } });
+document.addEventListener('visibilitychange', () => { if (!document.hidden && !Play.active() && S.onboarded && view() !== 'options') render(); });
+const voicesReady = () => { if (!Play.active() && S.onboarded && ['practice', 'words', 'options'].includes(view()) && document.activeElement?.id !== 'find') render(); };
+globalThis.speechSynthesis?.addEventListener?.('voiceschanged', voicesReady); addEventListener('wayword-voices', voicesReady);
+
+if ('scrollRestoration' in history) history.scrollRestoration = 'manual';
+if (S.lang && !LANGS[S.lang]) S.lang = 'es';
+async function boot() { if (S.lang && !await ready(S.lang)) return stuck(S.lang); render(); }
+boot();
+if (!native && 'serviceWorker' in navigator && self === top && location.protocol.startsWith('http')) navigator.serviceWorker.register('sw.js').catch(() => {});

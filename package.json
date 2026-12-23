@@ -1,0 +1,12 @@
+{
+  "name": "wayword",
+  "version": "1.2.1",
+  "private": true,
+  "description": "A language learning app: thirteen languages, A1 to B2, usable offline",
+  "type": "module",
+  "scripts": {
+    "start": "python3 -m http.server 8797 --bind 127.0.0.1",
+    "test": "node --test",
+    "apk": "npm test && android/build-apk.sh"
+  }
+}

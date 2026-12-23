@@ -1,0 +1,61 @@
+plugins {
+    id 'com.android.application'
+}
+
+// The signing key lives outside the project (release.p12 and password.txt). Without it the APK is built unsigned.
+def signingDir = new File(System.getenv("WAYWORD_SIGNING") ?: "${System.getProperty('user.home')}/Downloads/wayword-signing")
+def hasKey = new File(signingDir, "release.p12").exists()
+
+// The web app in the repo root is the single source: it is copied into the APK's assets on every build.
+def webAssets = layout.buildDirectory.dir("generated/webassets")
+def copyWeb = tasks.register("copyWeb", Sync) {
+    from(rootProject.file("..")) {
+        include "index.html", "css/**", "js/**", "icons/icon.svg", "icons/icon-180.png"
+    }
+    into webAssets.map { it.dir("web") }
+}
+
+android {
+    namespace 'com.theraghavraman.wayword'
+    compileSdk 35
+
+    defaultConfig {
+        applicationId 'com.theraghavraman.wayword'
+        minSdk 26
+        targetSdk 35
+        // Raise both for every APK you hand out: Android refuses to install a lower versionCode over a higher one.
+        versionCode 4
+        versionName "1.2.1"
+    }
+
+    sourceSets.main.assets.srcDir webAssets
+
+    signingConfigs {
+        release {
+            if (hasKey) {
+                def password = new File(signingDir, "password.txt").text.trim()
+                storeFile new File(signingDir, "release.p12")
+                storeType 'pkcs12'
+                storePassword password
+                keyAlias 'wayword'
+                keyPassword password
+            }
+        }
+    }
+
+    buildTypes {
+        release {
+            minifyEnabled false
+            if (hasKey) signingConfig signingConfigs.release
+        }
+    }
+
+    compileOptions {
+        sourceCompatibility JavaVersion.VERSION_17
+        targetCompatibility JavaVersion.VERSION_17
+    }
+}
+
+preBuild.dependsOn copyWeb
+// The release lint tasks read the assets too, and Gradle requires that to be declared.
+tasks.configureEach { if (name.toLowerCase().contains('lint')) dependsOn copyWeb }

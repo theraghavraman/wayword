@@ -1,0 +1,6 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="app_name">Wayword</string>
+    <string name="old_webview">Update Android System WebView in the Play Store, then reopen Wayword.</string>
+    <string name="no_voice">No %1$s voice on this phone. Add one in Text-to-speech settings.</string>
+</resources>
