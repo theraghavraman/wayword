@@ -15,7 +15,7 @@ In Android Studio's SDK Manager install "Android 16 (API 36)". Then:
 
 ```bash
 npm run apk       # for your own phone: try everything in the list below first
-npm run bundle    # for Play: writes wayword-1.3.0.aab
+npm run bundle    # for Play: writes wayword-1.4.0.aab
 ```
 
 Try on a real phone, because these parts could not be tested without one:

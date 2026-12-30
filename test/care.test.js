@@ -27,6 +27,9 @@ test('a file that is broken, or not ours, never touches the progress', async () 
   file = '{"hello":1}'; assert.equal((await Care.syncNow(true)).error, 'foreign'); assert.equal(file, '{"hello":1}', 'and is not overwritten');
   broken = true; assert.equal((await Care.syncNow(true)).error, 'file'); broken = false; assert.equal(store.progressText(), was);
 });
+test('our own file, cut off in the middle of a write, is written again', async () => {
+  file = store.progressText().slice(0, 200); assert.equal((await Care.syncNow(true)).ok, true); assert.equal(file, store.progressText());
+});
 test('the reminder knows the time, the words that are due and the last day', () => {
   const { S } = store; S.remind = { on: true, h: 7, m: 5, asked: true }; S.streak.last = '2026-12-30'; S.streak.n = 4;
   for (let i = 0; i < 6; i++) P.courseOf(S).items[`w0-${i}`] = { b: 1, due: 0, seen: 1, ok: 1 };

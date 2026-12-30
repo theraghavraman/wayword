@@ -1,5 +1,5 @@
 // The lesson player: runs a list of exercises, grades answers and shows the finish screen.
-import { S, save, saveLesson } from './store.js';
+import { S, save, saveLesson, savedLesson } from './store.js';
 import * as P from './progress.js';
 import { asTiles, buildLesson, checkpoints, compare, grade, judgeOwn, knows, norm, placementOver, placeUnit, shuffle, uniqueWords } from './engine.js';
 import { pad, judgeTrace } from './trace.js';
@@ -32,12 +32,15 @@ const ex = () => L.queue[L.at];
 function begin() {
   if (!ex()) return complete();
   const told = ['note', 'letters'].includes(ex().type);
-  L.state = told ? 'told' : 'ask'; L.ans = ex().type === 'build' ? [] : null; L.tried = false; L.pad = null; L.pick = null; L.solved = []; L.slips = 0;
-  if (!['placement', 'skip'].includes(L.mode)) saveLesson({ ...L, spent: Date.now() - L.began });
+  L.state = told ? 'told' : 'ask'; L.ans = ex().type === 'build' ? [] : null; L.tried = false; L.pad = null; L.pick = null; L.solved = []; L.fumbled = []; L.slips = 0;
+  keepPlace();
   draw();
   const e = ex();
   if (e.say && (e.audio || e.fresh || e.type === 'speak' || e.plang === course().lang) && S.listening && canHear(course().tts)) say(e.say, course().tts);
 }
+// Only a stop on the line can be picked up again. Practice must not take the place of a lesson that is waiting there.
+const keepPlace = () => { if (L.stop) saveLesson({ ...L, spent: Date.now() - L.began }); };
+const dropPlace = () => { const l = L.stop && savedLesson(); if (l && l.stop === L.stop && l.lang === L.lang) saveLesson(null); };
 export function quit() { hush(); clearInterval(timer); hideHint(); L = null; root.removeAttribute('data-line'); leave(); }
 
 /* ---------- drawing ---------- */
@@ -112,6 +115,7 @@ function ownFoot(e, r) {
   const c = course();
   return `<div class="bar" role="status"><div class="say">${icon('check', 30)}<div><strong>That is your sentence</strong><p>${r.unknown?.length ? `Not in this course, so check the spelling: <b lang="${e.lang}">${esc(r.unknown.slice(0, 4).join(', '))}</b>. ` : ''}Wayword cannot check your grammar${e.models.length ? '. Compare it with:' : '.'}</p>${e.models.map((m) => `<p lang="${e.lang}"><b>${esc(m.t)}</b>${roman(c.roman(m.t))}<small lang="en">${esc(m.en)}</small></p>`).join('')}</div></div><button class="btn inv" data-act="next">Keep it</button></div>`;
 }
+const moveTrack = () => { const pct = Math.round((L.done || 0) / L.total * 100); $('.track i', root).style.width = $('.track span', root).style.left = `${pct}%`; $('.track', root).setAttribute('aria-valuenow', pct); };
 const ready = (on) => { const b = $('[data-act=check]', root); if (b) b.disabled = !on; };
 
 /* ---------- answering ---------- */
@@ -127,7 +131,7 @@ function check() {
   }
   if (e.type === 'type' || e.type === 'build') {
     const text = e.type === 'type' ? $('#answer', root).value : L.ans.map((i) => e.tiles[i]).join(e.glue ? '' : ' ');
-    r = grade(text, e.answers, e.lang, { known: (c.known ??= knows(c)), roman: c.roman, typed: e.type === 'type', exact: e.audio, free: e.write });
+    r = grade(text, e.answers, e.lang, { known: spoken(e) ? (c.known ??= knows(c)) : (c.knownEn ??= knows(c, 'en')), roman: c.roman, typed: e.type === 'type', exact: e.audio, free: e.write });
     if (!r.ok && e.write && !L.tried) return nearly(text);
   } else { const o = e.options[L.ans]; r = { ok: !!o?.ok, solution: e.solution }; }
   settle(r);
@@ -148,12 +152,12 @@ function checkTrace() {
 function settle(r, free = false) {
   const e = ex(), c = P.courseOf(S), now = Date.now();
   if (L.state !== 'ask') return; L.state = 'told'; hush(); hideHint();
-  L.before = { item: e.item && c.items[e.item] ? { ...c.items[e.item] } : null, mistakes: c.mistakes, combo: L.combo, tickets: { ...S.tickets } };
+  L.before = { item: e.item && c.items[e.item] ? { ...c.items[e.item] } : null, mistakes: c.mistakes, turned: c.turned, combo: L.combo, tickets: { ...S.tickets } };
   if (r.ok) { L.right++; L.combo++; L.best = Math.max(L.best, L.combo); L.done = (L.done || 0) + 1; }
   else { L.wrong++; L.combo = 0; if (cost()) P.loseTicket(S, now); }
   L.results.push({ unit: e.unit, ok: r.ok });
   if (!free && e.item && L.mode !== 'placement') track(c, e.item, r.ok, now);
-  if (r.ok && L.mode === 'mistakes') c.mistakes = c.mistakes.filter((x) => x !== e.item);
+  if (r.ok && L.mode === 'mistakes') P.fixed(c, e.item, now);
   if (!r.ok && !['placement', 'skip'].includes(L.mode)) L.queue.push({ ...e, again: true, fresh: false });
   if (!r.ok && ['placement', 'skip'].includes(L.mode)) L.done = (L.done || 0) + 1;
   save(); beep(r.ok ? 'good' : 'bad'); if (!r.ok) navigator.vibrate?.(60);
@@ -163,24 +167,24 @@ function settle(r, free = false) {
   if (e.options) root.querySelectorAll('[data-act=opt]').forEach((b, i) => { if (e.options[i].ok) b.classList.add('ok'); else if (i === L.ans) b.classList.add('no'); });
   const bl = $('[data-blank]', root); if (bl) bl.textContent = e.parts[e.at];
   $('.ask .snail', root)?.replaceWith(document.createRange().createContextualFragment(snail({ mood: r.ok ? 'cheer' : 'sad', hat: S.hat, stickers: S.stickers, cls: 'hop' })));
-  $('.track i', root).style.width = $('.track span', root).style.left = `${Math.round((L.done || 0) / L.total * 100)}%`;
+  moveTrack();
   const n = $('.pill b', root); if (n) n.textContent = L.mode === 'skip' ? Math.max(0, 3 - L.wrong) : S.tickets.n;
   if (r.ok && e.type !== 'own' && e.type !== 'trace' && e.say && spoken(e) && S.listening && !e.audio) say(e.say, course().tts); else if (spoken(e) && e.answers && !e.audio && S.listening && canHear(course().tts)) say(r.solution, course().tts);
   $('[data-act=next]', root).focus();
 }
 // Words carry the review schedule. Sentences of the long units are remembered only when they went wrong.
-const track = (c, id, ok, now) => { if (id[0] === 's' && course().items.get(id)?.more) { if (!ok) P.miss(c, id); } else P.record(c, id, ok, now); };
+const track = (c, id, ok, now) => { if (id[0] === 's' && course().items.get(id)?.more) { if (!ok) P.miss(c, id, now); } else P.record(c, id, ok, now); };
 /** The learner says their answer means the same: volunteers wrote these sentences, and there is often more than one good translation. */
 function takeBack() {
   const e = ex(), c = P.courseOf(S), was = L.before; if (L.state !== 'told' || !was) return;
   L.before = null; L.wrong--; L.right++; L.combo = was.combo + 1; L.best = Math.max(L.best, L.combo); L.results.at(-1).ok = true;
   if (cost()) S.tickets = was.tickets;
-  c.mistakes = L.mode === 'mistakes' ? was.mistakes.filter((x) => x !== e.item) : was.mistakes;
+  c.mistakes = was.mistakes; c.turned = was.turned; if (L.mode === 'mistakes') P.fixed(c, e.item);
   if (e.item && L.mode !== 'placement') { if (was.item) c.items[e.item] = was.item; else delete c.items[e.item]; track(c, e.item, true, Date.now()); }
   if (!['placement', 'skip'].includes(L.mode)) { L.queue.pop(); L.done = (L.done || 0) + 1; }
   save(); beep('good');
   $('.play', root).dataset.result = 'ok'; $('[data-foot]', root).innerHTML = foot({ ok: true, note: 'Another way to say it', solution: e.answers[0] });
-  $('.track i', root).style.width = $('.track span', root).style.left = `${Math.round((L.done || 0) / L.total * 100)}%`;
+  moveTrack();
   const n = $('.pill b', root); if (n) n.textContent = L.mode === 'skip' ? 3 - L.wrong : S.tickets.n;
   $('[data-act=next]', root).focus();
 }
@@ -200,10 +204,9 @@ async function outOfTickets() {
     { label: 'Turn on relaxed mode: no tickets', act: 'relax', kind: 'ghost' }, { label: 'End lesson', act: 'end', kind: 'ghost' }]);
   if (a === 'buy') { P.buy(S, 'tickets', Date.now()); save(); begin(); }
   else if (a === 'relax') { S.relaxed = true; save(); toast('Relaxed mode is on. Change it in Options.'); begin(); }
-  else { saveLesson(null); quit(); }
+  else { if (a === 'end') dropPlace(); else keepPlace(); quit(); } // closing the question is not the same as giving up the lesson
 }
 async function failSkip() {
-  saveLesson(null);
   await ask(`${snail({ mood: 'sad', hat: S.hat })}<h2>Not this time</h2><p>That was three misses. Your place on the line has not changed.</p>`, [{ label: 'Back to the line', act: 'ok' }]);
   quit();
 }
@@ -234,7 +237,8 @@ function pair(btn) {
   const ok = cur.dataset.id === id;
   for (const b of [cur, btn]) { b.classList.add(ok ? 'ok' : 'no'); if (ok) b.disabled = true; else setTimeout(() => b.classList.remove('no'), 450); }
   if (L.mode === 'rush') return rushHit(ok);
-  if (ok) { L.solved.push(id); beep('tap'); if (L.solved.length === pool.length) { pool.forEach((p) => P.record(P.courseOf(S), p.id, true, Date.now())); settle({ ok: true, solution: '' }, true); } }
+  if (!ok) L.fumbled.push(cur.dataset.id, id);
+  if (ok) { L.solved.push(id); beep('tap'); if (L.solved.length === pool.length) { pool.forEach((p) => { if (!L.fumbled.includes(p.id)) P.record(P.courseOf(S), p.id, true, Date.now()); }); /* a pair found by trying is not known yet */ settle({ ok: true, solution: '' }, true); } }
   else beep('bad');
 }
 async function mic() {
@@ -255,7 +259,7 @@ export async function act(a, btn) {
   const c = L && course(), e = L?.queue && ex();
   if (a === 'quit') {
     if (L.mode === 'done') return quit();
-    const out = await ask(`${snail({ mood: 'sad', hat: S.hat })}<h2>Get off here?</h2><p>${['placement', 'skip', 'story', 'rush'].includes(L.mode) ? 'This run will not be saved.' : 'Your place is kept. You can pick this lesson up from the line.'}</p>`, [{ label: 'Keep going', act: 'stay' }, { label: 'Leave', act: 'go', kind: 'ghost' }]);
+    const out = await ask(`${snail({ mood: 'sad', hat: S.hat })}<h2>Get off here?</h2><p>${['placement', 'skip', 'story', 'rush'].includes(L.mode) ? 'This run will not be saved.' : L.stop ? 'Your place is kept. You can pick this lesson up from the line.' : 'The words you answered are remembered, but this session ends here.'}</p>`, [{ label: 'Keep going', act: 'stay' }, { label: 'Leave', act: 'go', kind: 'ghost' }]);
     if (out === 'go') quit(); return;
   }
   if (a === 'say') return say(btn.dataset.text || e.say, c.tts);
@@ -279,6 +283,8 @@ export async function act(a, btn) {
 export const typed = (t) => ready(!!t.value.trim());
 export function key(ev) {
   if (!L || document.querySelector('dialog[open]')) return;
+  if (ev.isComposing || ev.keyCode === 229) return; // Enter that picks a word in a Chinese or Hindi keyboard is not an answer yet
+  if (ev.ctrlKey || ev.metaKey || ev.altKey || (ev.repeat && ev.key === 'Enter')) return; // browser shortcuts, and a key held down
   if (ev.key === 'Enter') {
     if (ev.target.closest?.('button') && !ev.target.matches('[data-act=opt],[data-act=tile]')) return;
     const b = $('[data-act=next],[data-act=check]:not(:disabled),[data-act=finish],[data-act=line]', root); if (b) { ev.preventDefault(); b.click(); }
@@ -289,8 +295,12 @@ export function key(ev) {
 }
 
 /* ---------- finishing ---------- */
-function complete() {
-  saveLesson(null);
+async function complete() {
+  dropPlace();
+  if (!L.right && !L.wrong && L.mode !== 'story') { // everything was skipped, or the clock ran out before the first pair
+    const was = L; await ask(`${snail({ hat: S.hat })}<h2>Nothing to count this time</h2><p>There were no answers, so no distance was added. Come back whenever you like.</p>`, [{ label: 'Back', act: 'ok' }]);
+    if (L === was) quit(); return;
+  }
   const mode = L.mode, now = Date.now(), secs = Math.round((now - L.began) / 1000), c = P.courseOf(S), co = course();
   let title = L.wrong ? 'You have arrived' : 'A perfect run', note = '';
   if (mode === 'placement') { const u = placeUnit(L.results, checkpoints(co)); P.skipTo(co, c, u); title = u ? `You start in ${co.units[u].level}, unit ${u + 1}` : 'You start at the first stop'; note = u ? `The unit is called ${co.units[u].title}. Everything before it is open if you want to look back.` : 'A good place to begin.'; }
@@ -359,4 +369,4 @@ function rushDeal() {
   const col = (side) => `<div>${shuffle(L.pairs).map((p) => `<button class="opt" data-act="pair" data-side="${side}" data-id="${p.id}" ${side === 'b' ? `lang="${co.lang}"` : ''}><span>${esc(p[side])}</span>${side === 'b' ? roman(p.roman) : ''}</button>`).join('')}</div>`;
   root.innerHTML = `<div class="play" data-type="match"><header><button class="round" data-act="quit" aria-label="Leave">${icon('x')}</button><div class="track clock"><i style="width:${(L.ends - Date.now()) / 600}%"></i></div><span class="pill">${icon('clock', 20)}<b data-left>${Math.ceil((L.ends - Date.now()) / 1000)}</b></span></header><main><p class="kind">Rush hour<span data-score>${plural(L.right, 'pair')}</span></p><h1 tabindex="-1">Match the pairs</h1><div class="match ${co.mono ? 'wordy' : ''}">${col('a')}${col('b')}</div></main></div>`;
 }
-function rushHit(ok) { if (ok) { L.right++; L.combo++; L.best = Math.max(L.best, L.combo); beep('tap'); L.solved.push(1); $('[data-score]', root).textContent = plural(L.right, 'pair'); if (L.solved.length === 5) setTimeout(() => L?.mode === 'rush' && rushDeal(), 220); } else { L.wrong++; L.combo = 0; beep('bad'); } }
+function rushHit(ok) { if (ok) { L.right++; L.combo++; L.best = Math.max(L.best, L.combo); beep('tap'); L.solved.push(1); $('[data-score]', root).textContent = plural(L.right, 'pair'); if (L.solved.length === L.pairs.length) setTimeout(() => L?.mode === 'rush' && rushDeal(), 220); } else { L.wrong++; L.combo = 0; beep('bad'); } }

@@ -4,4 +4,5 @@
     <string name="reminder_channel">Daily reminder</string>
     <string name="old_webview">Update Android System WebView in the Play Store, then reopen Wayword.</string>
     <string name="no_voice">No %1$s voice on this phone. Add one in Text-to-speech settings.</string>
+    <string name="reminder_title">Your line is waiting</string>
 </resources>

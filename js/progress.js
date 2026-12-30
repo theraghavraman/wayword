@@ -16,16 +16,17 @@ export const weekKey = (now) => { const d = new Date(now); d.setHours(12, 0, 0, 
 export const newState = () => ({
   v: 1, name: '', lang: null, goal: 20, onboarded: false,
   theme: 'auto', sound: true, listening: true, speaking: true, online: false, relaxed: true, roman: true,
-  id: null, friends: [], remind: { on: false, h: 19, m: 0, asked: false },
+  id: null, friends: [], friendsAt: {}, remind: { on: false, h: 19, m: 0, asked: false },
   courses: {}, km: 0, stamps: 50, tickets: { n: MAX_TICKETS, at: 0 },
   streak: { n: 0, best: 0, last: null, rest: 1, used: [] },
   days: {}, quests: { day: null, prog: {}, claimed: [] },
-  league: { week: null, tier: 0, km: 0, result: null },
+  league: { week: null, tier: 0, km: 0, result: null, judged: null },
   stats: { lessons: 0, perfect: 0, stories: 0, combo: 0, mastered: 0, practice: 0, rush: 0 },
   stickers: [], hats: [], hat: null, boostUntil: 0,
 });
 // letters: 'learn' (show the letters first) or 'known'. own: sentences the learner wrote. edition: which order of the course this progress belongs to.
-export const newCourse = (edition) => ({ done: {}, items: {}, mistakes: [], km: 0, letters: null, own: [], ...(edition ? { edition } : {}) });
+// turned: when something was last put on the mistakes list or taken off it, or a sentence was deleted. Without it a second device would bring it back.
+export const newCourse = (edition) => ({ done: {}, items: {}, mistakes: [], turned: {}, km: 0, letters: null, own: [], ...(edition ? { edition } : {}) });
 export const courseOf = (s, lang = s.lang) => (s.courses[lang] ??= newCourse(EDITION));
 
 // A long course has thousands of words, so their review records are saved as short text: id:strength,due minute,seen,right
@@ -49,6 +50,8 @@ export function migrate(raw) {
   for (const k of ['tickets', 'streak', 'quests', 'league', 'stats', 'remind']) out[k] = fit(base[k], raw[k]);
   for (const k of ['stickers', 'hats', 'friends']) if (!Array.isArray(out[k])) out[k] = [];
   out.friends = out.friends.filter((f) => f && typeof f.id === 'string' && typeof f.name === 'string' && Number.isFinite(f.km));
+  out.days = Object.fromEntries(Object.entries(out.days).filter(([d, km]) => /^\d{4}-\d\d-\d\d$/.test(d) && Number.isFinite(km) && km > 0));
+  if (!(out.goal > 0)) out.goal = base.goal;
   for (const l of Object.keys(out.courses || {})) {
     const saved = out.courses[l], c = fit(newCourse(), { ...saved, items: undefined }), items = saved?.items;
     out.courses[l] = { ...c, items: typeof items === 'string' ? unpackItems(items) : fit({}, items), own: c.own.filter((x) => typeof x?.t === 'string') };
@@ -77,17 +80,20 @@ export function tick(s, now) {
     }
   }
   if (s.quests.day !== today) s.quests = { day: today, prog: {}, claimed: [] };
-  const wk = weekKey(now);
-  if (s.league.week !== wk) {
-    if (s.league.week && s.league.km > 0) {
-      const t = s.league.tier, move = s.league.km >= LEAGUE_KM[t] ? 1 : s.league.km < LEAGUE_KM[t] / 3 ? -1 : 0;
-      const tier = Math.max(0, Math.min(LEAGUES.length - 1, t + move));
-      s.league.result = { km: s.league.km, from: t, to: tier };
-      s.league.tier = tier;
-    }
-    s.league.week = wk; s.league.km = 0;
+  const wk = weekKey(now), l = s.league;
+  if (l.week !== wk) {
+    // A clock that goes back over midnight on Monday, as on a flight west, does not end a week.
+    if (l.week && l.week < wk) { judge(l, l.week, l.km); if (l.judged !== weekBefore(wk)) l.result = null; } // older news is not "last week"
+    l.week = wk; l.km = weekKm(s, wk);
   }
   return s;
+}
+
+/** Moves the league up or down after a week, once for every week. */
+function judge(l, week, km) {
+  if (!(km > 0) || l.judged === week) return;
+  const from = l.tier, move = km >= LEAGUE_KM[from] ? 1 : km < LEAGUE_KM[from] / 3 ? -1 : 0;
+  l.tier = Math.max(0, Math.min(LEAGUES.length - 1, from + move)); l.result = { km, from, to: l.tier }; l.judged = week;
 }
 
 /* ---------- tickets ---------- */
@@ -105,11 +111,20 @@ export function record(c, id, ok, now) {
   it.seen++;
   if (ok) { it.ok++; it.b = Math.min(GAPS.length - 1, it.b + 1); } else it.b = Math.max(0, it.b - 2);
   it.due = now + GAPS[it.b] * DAY;
-  if (!ok) miss(c, id);
+  if (!ok) miss(c, id, now);
   return it;
 }
 /** Remember a mistake without a review record. Sentences of the long units are only tracked this way; their words carry the schedule. */
-export function miss(c, id) { if (!c.mistakes.includes(id)) c.mistakes = [id, ...c.mistakes].slice(0, 40); }
+export function miss(c, id, now = Date.now()) { if (!c.mistakes.includes(id)) c.mistakes = [id, ...c.mistakes].slice(0, 40); turn(c, id, now); }
+/** A mistake that was put right. */
+export function fixed(c, id, now = Date.now()) { if (c.mistakes.includes(id)) { c.mistakes = c.mistakes.filter((x) => x !== id); turn(c, id, now); } }
+/** Deletes a sentence the learner wrote. */
+export function unwrite(c, i, now = Date.now()) { const [x] = c.own.splice(i, 1); if (x) turn(c, `own${x.at}`, now); }
+// Only the last 300 changes are kept; a new object each time, so that an earlier one can be put back.
+const recent = (o) => Object.fromEntries(Object.entries(o).sort((a, b) => b[1] - a[1]).slice(0, 300));
+const turn = (c, id, now) => { c.turned = recent({ ...c.turned, [id]: now }); };
+/** Puts a word on the review list for today, also one that no lesson has shown yet. */
+export function reviewSoon(c, id, now) { const it = (c.items[id] ??= { b: 0, due: now, seen: 0, ok: 0 }); it.due = Math.min(it.due, now); return it; }
 export const dueItems = (c, now) => Object.entries(c.items).filter(([, v]) => v.due <= now).sort((a, b) => a[1].b - b[1].b || a[1].due - b[1].due).map(([k]) => k);
 export const strength = (c, id) => c.items[id]?.b ?? 0;
 
@@ -129,7 +144,7 @@ export function skipTo(course, c, unit) {
 /** r: { mode, stop, right, wrong, combo } -> summary for the finish screen */
 export function finish(s, r, now) {
   tick(s, now);
-  const c = courseOf(s), today = dayKey(now), perfect = r.wrong === 0;
+  const c = courseOf(s), today = dayKey(now), perfect = r.wrong === 0 && r.right > 0;
   const base = { lesson: 12, mastery: 20, terminus: 20, skip: 20, story: 14, grammar: 12, placement: 10, letters: 12, writing: 14 }[r.mode] ?? 10;
   const extra = (perfect && r.mode !== 'story' ? 5 : 0) + Math.min(5, Math.floor((r.combo || 0) / 3));
   const boosted = s.boostUntil > now;
@@ -154,11 +169,13 @@ export function finish(s, r, now) {
     if (level === 2 && c.done[r.stop] !== 2) s.stats.mastered++;
     c.done[r.stop] = Math.max(c.done[r.stop] || 0, level);
   }
-  if (['practice', 'mistakes', 'listening', 'writing'].includes(r.mode) && s.tickets.n < MAX_TICKETS) s.tickets.n++;
+  if (['practice', 'mistakes', 'listening', 'writing', 'rush'].includes(r.mode) && s.tickets.n < MAX_TICKETS) s.tickets.n++;
 
   let streakUp = false;
-  if (s.streak.last !== today) {
-    s.streak.n = s.streak.last && daysBetween(s.streak.last, today) === 1 ? s.streak.n + 1 : 1;
+  // One day "ahead" is a flight west, and today already counts. More than that was a wrong clock.
+  const gap = s.streak.last ? daysBetween(s.streak.last, today) : null;
+  if (gap !== 0 && gap !== -1) {
+    s.streak.n = gap === 1 ? s.streak.n + 1 : 1;
     s.streak.last = today; s.streak.best = Math.max(s.streak.best, s.streak.n); streakUp = true;
   }
   const goalMet = !goalBefore && s.days[today] >= s.goal;
@@ -208,7 +225,7 @@ export function friendCard(s, now) {
   return CARD + pack64([1, s.id, (s.name || 'Traveller').slice(0, 20), weekKey(now), s.league.week === weekKey(now) ? s.league.km : 0, s.streak.n, dayKey(now)]);
 }
 /** Reads a card out of any text. Returns the friend, or a word for what is wrong: 'none', 'self', 'old', 'full'. */
-export function addFriend(s, text) {
+export function addFriend(s, text, now = Date.now()) {
   const code = String(text).match(/WAYWORD-([\w-]+)/)?.[1]; if (!code) return 'none';
   let v; try { v = open64(code); } catch { return 'none'; }
   const day = /^\d{4}-\d{2}-\d{2}$/;
@@ -217,10 +234,14 @@ export function addFriend(s, text) {
   const f = { id: v[1], name: v[2].trim().slice(0, 20) || 'Traveller', week: v[3], km: Math.round(v[4]), streak: Math.round(v[5]), day: v[6] }, was = s.friends.find((x) => x.id === f.id);
   if (was && (was.day > f.day || (was.day === f.day && was.km > f.km))) return 'old';
   if (!was && s.friends.length >= 50) return 'full';
-  s.friends = [...s.friends.filter((x) => x.id !== f.id), f]; return f;
+  s.friends = [...s.friends.filter((x) => x.id !== f.id), f]; s.friendsAt = { ...s.friendsAt, [f.id]: now }; return f;
 }
+export function dropFriend(s, id, now = Date.now()) { s.friends = s.friends.filter((x) => x.id !== id); s.friendsAt = { ...s.friendsAt, [id]: now }; }
 
 /* ---------- two devices ---------- */
+// A list that both devices can add to and take from: for each entry, the side that changed it last decides.
+const joined = (a, b, ta, tb) => [...new Set([...a, ...b])].filter((id) => { const p = ta[id] || 0, q = tb[id] || 0; return p === q || (p > q ? a : b).includes(id); });
+const newest = (a, b) => { const o = { ...a }; for (const [k, v] of Object.entries(b)) o[k] = Math.max(o[k] || 0, v); return o; };
 /** One state out of two copies of the same learner's progress. Nothing that was learned on either is lost. */
 export function merge(a, b) {
   const [x, y] = (a.rev || 0) >= (b.rev || 0) ? [a, b] : [b, a], out = structuredClone(x), max = Math.max;
@@ -229,8 +250,8 @@ export function merge(a, b) {
     if ((c.edition || 1) !== (o.edition || 1)) { if ((o.edition || 1) > (c.edition || 1)) out.courses[l] = structuredClone(o); for (const [k, v] of Object.entries((c.edition || 1) < (o.edition || 1) ? c.done : o.done)) out.courses[l].done[k] = max(out.courses[l].done[k] || 0, v); continue; }
     for (const [k, v] of Object.entries(o.done)) c.done[k] = max(c.done[k] || 0, v);
     for (const [k, v] of Object.entries(o.items)) if (!c.items[k] || v.seen > c.items[k].seen) c.items[k] = { ...v };
-    c.mistakes = [...new Set([...c.mistakes, ...o.mistakes])].slice(0, 40); c.km = max(c.km, o.km); c.letters ||= o.letters;
-    const texts = new Set(c.own.map((z) => z.t)); c.own = [...c.own, ...o.own.filter((z) => !texts.has(z.t))].sort((p, q) => q.at - p.at).slice(0, 100);
+    const t1 = c.turned || {}, t2 = o.turned || {}; c.mistakes = joined(c.mistakes, o.mistakes, t1, t2).slice(0, 40); c.turned = recent(newest(t1, t2)); c.km = max(c.km, o.km); c.letters ||= o.letters;
+    const texts = new Set(c.own.map((z) => z.t)); c.own = [...c.own, ...o.own.filter((z) => !texts.has(z.t))].filter((z) => !(`own${z.at}` in c.turned)).sort((p, q) => q.at - p.at).slice(0, 100);
   }
   for (const [d, km] of Object.entries(y.days)) out.days[d] = max(out.days[d] || 0, km);
   out.km = max(x.km, y.km, Object.values(out.days).reduce((n, k) => n + k, 0));
@@ -238,8 +259,18 @@ export function merge(a, b) {
   for (const k of ['stickers', 'hats']) out[k] = [...new Set([...x[k], ...y[k]])];
   const s1 = x.streak, s2 = y.streak, late = (s1.last || '') === (s2.last || '') ? (s1.n >= s2.n ? s1 : s2) : (s1.last || '') > (s2.last || '') ? s1 : s2;
   out.streak = { ...late, used: [...new Set([...s1.used, ...s2.used])], best: max(s1.best, s2.best) };
+  const f1 = x.friendsAt || {}, f2 = y.friendsAt || {}, keep = joined(x.friends.map((f) => f.id), y.friends.map((f) => f.id), f1, f2);
   for (const f of y.friends) { const was = out.friends.find((z) => z.id === f.id); if (!was) out.friends.push(f); else if (f.day > was.day) Object.assign(was, f); }
-  if (out.league.week) { out.league.km = max(out.league.km, weekKm(out, out.league.week)); out.league.tier = max(x.league.tier, y.league.tier); }
+  out.friends = out.friends.filter((f) => keep.includes(f.id)); out.friendsAt = newest(f1, f2);
+  // Today's itinerary: what was collected goes with the stamps, and those come from the newer copy.
+  if (y.quests.day && y.quests.day === x.quests.day) out.quests.prog = newest(x.quests.prog, y.quests.prog);
+  else if ((y.quests.day || '') > (x.quests.day || '')) out.quests = { day: y.quests.day, prog: { ...y.quests.prog }, claimed: [] };
+  // The league goes on from the later week. A week that only one device saw the end of is judged here, once.
+  const [older, newer] = (x.league.week || '') <= (y.league.week || '') ? [x.league, y.league] : [y.league, x.league], lg = (out.league = { ...newer, tier: max(x.league.tier, y.league.tier) });
+  if (lg.week) {
+    if (older.week && older.week < lg.week) { judge(lg, older.week, max(older.km, weekKm(out, older.week))); if (lg.judged !== weekBefore(lg.week)) lg.result = null; } else lg.km = max(x.league.km, y.league.km);
+    lg.km = max(lg.km, weekKm(out, lg.week));
+  }
   out.onboarded = x.onboarded || y.onboarded; out.lang ||= y.lang; out.id ||= y.id; out.name ||= y.name;
   out.rev = max(x.rev || 0, y.rev || 0);
   return out;
@@ -250,7 +281,7 @@ export function moveProgress(c, course, edition) {
   if ((c.edition || 1) >= edition) return false;
   const items = {}; for (const [id, v] of Object.entries(c.items)) if (id[0] === 'w' || +id.slice(1).split('-')[0] < 6) items[course.moved.get(id) || id] = v;
   c.items = items; c.mistakes = c.mistakes.filter((id) => id[0] === 'w' || +id.slice(1).split('-')[0] < 6).map((id) => course.moved.get(id) || id);
-  c.edition = edition; return true;
+  c.turned = {}; c.edition = edition; return true;
 }
 
 /* ---------- stickers (achievements) ---------- */

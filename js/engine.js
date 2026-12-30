@@ -22,9 +22,18 @@ const pick = (a, n, rnd) => shuffle(a, rnd).slice(0, n);
 
 /* ---------- normalising and grading ---------- */
 const CONTRACTIONS = [
-  [/\bcan't\b/g, 'can not'], [/n't\b/g, ' not'], [/\b(i)'m\b/g, '$1 am'], [/\b(\w+)'re\b/g, '$1 are'],
-  [/\b(\w+)'d\b/g, '$1 would'], [/\b(it|that|he|she|what|where|here|how|there|name)'s\b/g, '$1 is'], [/\b(\w+)'ve\b/g, '$1 have'],
+  [/\b(?:can't|cannot)\b/g, 'can not'], [/\bwon't\b/g, 'will not'], [/\bshan't\b/g, 'shall not'], [/\blet's\b/g, 'let us'], [/n't\b/g, ' not'],
+  [/\b(i)'m\b/g, '$1 am'], [/\b(\w+)'re\b/g, '$1 are'], [/\b(\w+)'ll\b/g, '$1 will'],
+  [/\b(\w+)'d\b/g, '$1 would'], [/\b(it|that|he|she|what|where|here|how|there|name|who|when|why|this|everything|everyone)'s\b/g, '$1 is'], [/\b(\w+)'ve\b/g, '$1 have'],
 ];
+// British and American spelling are both right, and so are "3" and "three".
+const SPELLINGS = [
+  [/(col|fav|hon|hum|lab|neighb|behavi|flav|harb|rum|arm|od)our/g, '$1or'], [/\b(cent|theat|met|lit|kilomet|centimet)re(s?)\b/g, '$1er$2'],
+  [/\b(real|organ|recogn|apolog|critic|emphas|memor|special|modern|general)is(e|es|ed|ing|ation)\b/g, '$1iz$2'], [/\b(travel|cancel)l(ed|er|ers|ing)\b/g, '$1$2'],
+  [/\bgrey\b/g, 'gray'], [/\bmum\b/g, 'mom'], [/\bok\b/g, 'okay'], [/\bprogramme(s?)\b/g, 'program$1'], [/\bjewellery\b/g, 'jewelry'], [/\bpyjamas\b/g, 'pajamas'], [/\baeroplane(s?)\b/g, 'airplane$1'], [/\bpractis(e|es|ed|ing)\b/g, 'practic$1'], [/\b(def|off|lic)ence(s?)\b/g, '$1ense$2'],
+];
+const UNDER20 = 'zero one two three four five six seven eight nine ten eleven twelve thirteen fourteen fifteen sixteen seventeen eighteen nineteen'.split(' '), TENS = ' ten twenty thirty forty fifty sixty seventy eighty ninety'.split(' ');
+const inWords = (n) => (n < 20 ? UNDER20[n] : `${TENS[Math.floor(n / 10)]}${n % 10 ? ` ${UNDER20[n % 10]}` : ''}`);
 const ARABIC = (x) => x.normalize('NFC').replace(/[\u0640\u064b-\u065f\u0670]/g, '').replace(/[أإآٱ]/g, 'ا').replace(/[يىئۓ]/g, 'ی').replace(/ك/g, 'ک').replace(/[ةہھۀۂۃ]/g, 'ه').replace(/ؤ/g, 'و').replace(/ے/g, 'ی');
 // Differences that keyboards and habits introduce, not mistakes: optional marks, twin letters, spacing.
 const SAME = {
@@ -38,11 +47,17 @@ const SAME = {
 };
 export function norm(s, lang) {
   let x = s.normalize('NFC').toLowerCase().replace(/[’‘`´]/g, "'").replace(/\u200c/g, '').replace(/[¿¡.,?!।:;"“”()\u200b،؛؟۔。，？！、：；·…«»（）—–-]/g, ' ');
-  if (lang === 'en') for (const [a, b] of CONTRACTIONS) x = x.replace(a, b);
+  if (lang === 'en') {
+    if (x.includes("'") || x.includes('cannot')) for (const [a, b] of CONTRACTIONS) x = x.replace(a, b);
+    for (const [a, b] of SPELLINGS) x = x.replace(a, b);
+    x = x.replace(/(?<![\w'])\d{1,2}(?![\w'])/g, (d) => (d.length > 1 && d[0] === '0' ? d : inWords(+d)));
+  }
   if (SAME[lang]) x = SAME[lang](x);
   return x.replace(/\s+/g, ' ').trim();
 }
 const fold = (s) => s.normalize('NFD').replace(/[\u0300-\u036f]/g, '').replace(/ß/g, 'ss').replace(/œ/g, 'oe').normalize('NFC');
+/** Text as the word search compares it: without accents, capitals or the marks that keyboards leave out. */
+export const searchKey = (s, lang) => fold(norm(s, lang));
 const foldDe = (s) => fold(s.replace(/ä/g, 'ae').replace(/ö/g, 'oe').replace(/ü/g, 'ue'));
 // "reunión" for "la reunión": the word is right, the article is worth a reminder.
 const BARE = { es: /^(el|la|los|las) (\S+)$/, fr: /^(?:(le|la|les) |(l)')(\S+)$/, de: /^(der|die|das) (\S+)$/, el: /^(ο|η|το|οι|τα) (\S+)$/ };
@@ -77,6 +92,8 @@ export function distance(a, b) {
   return p[b.length];
 }
 
+// Two neighbouring letters in the wrong order, as in "hosue".
+const swapped = (a, b) => { if (a.length !== b.length) return false; let i = 0; while (i < a.length && a[i] === b[i]) i++; return a[i] === b[i + 1] && a[i + 1] === b[i] && a.slice(i + 2) === b.slice(i + 2); };
 // One slip in one longer word is a typo, unless it makes a different real word or changes the ending (often gender or tense).
 function typo(given, want, known) {
   const g = given.split(' '), w = want.split(' ');
@@ -84,7 +101,7 @@ function typo(given, want, known) {
   let slip = null;
   for (let i = 0; i < w.length; i++) {
     if (g[i] === w[i]) continue;
-    if (slip || w[i].length < 5 || distance(g[i], w[i]) !== 1 || g[i].slice(-1) !== w[i].slice(-1) || known?.(g[i])) return null;
+    if (slip || w[i].length < 5 || (distance(g[i], w[i]) !== 1 && !swapped(g[i], w[i])) || g[i].slice(-1) !== w[i].slice(-1) || known?.(g[i])) return null;
     slip = w[i];
   }
   return slip;
@@ -96,9 +113,10 @@ const PRONOUNS = Object.fromEntries(Object.entries({
 }).map(([l, x]) => [l, new Set(x.split(' ').map((w) => norm(w, l)))]));
 const withoutPronouns = (s, lang) => s.split(' ').filter((w) => !PRONOUNS[lang].has(w)).join(' ');
 
-/** Is this normalised word a real word of the course? Used to tell a typo from a different word. */
-export function knows(course) {
-  const forms = new Set(course.forms().map((k) => fold(norm(k, course.lang))));
+/** Is this normalised word a real word of the course, or of its English side? Used to tell a typo from a different word. */
+export function knows(course, lang = course.lang) {
+  const all = lang === course.lang ? course.forms() : new Set([...course.items.values()].flatMap((x) => x.en).flatMap((x) => tokens(x)));
+  const forms = new Set([...all].map((k) => fold(norm(k, lang))));
   return (t) => forms.has(fold(t));
 }
 
@@ -330,7 +348,7 @@ export function makeBuilder(course, rnd = Math.random) {
 }
 
 /** The same sentence with word tiles, for a learner who would rather build it. */
-export const asTiles = (course, e, rnd = Math.random) => ({ ...makeBuilder(course, rnd).toTarget(course.items.get(e.item)), n: e.n });
+export const asTiles = (course, e, rnd = Math.random) => ({ ...makeBuilder(course, rnd).toTarget(course.items.get(e.from || e.item)), item: e.item, from: e.from, n: e.n });
 
 /* ---------- lesson plans ---------- */
 /** The eight sentences a lesson plays: its own first, then some from the lessons just before it, as review. */
@@ -438,7 +456,7 @@ export function buildLesson(course, { mode, unit = 0, lesson = 0, group = 0, ids
     } else {
       const forWord = [B.recall, B.type, B.meaning], forSent = [B.toTarget, B.toEnglish, B.gap, (x) => (rnd() < 0.5 ? B.cloze(x) : B.type(x)), ...(listen ? [B.listen] : [])];
       ex = its.map((it, i) => {
-        if (it.kind === 'word' && it.more && mode === 'practice' && i % 4 === 3) { const s = inUse(it); return { ...forSent[Math.floor(rnd() * forSent.length)](s), item: it.id }; }
+        if (it.kind === 'word' && it.more && mode === 'practice' && i % 4 === 3) { const s = inUse(it); return { ...forSent[Math.floor(rnd() * forSent.length)](s), item: it.id, from: s.id }; }
         return (it.kind === 'word' ? forWord : forSent)[i % (it.kind === 'word' ? 3 : forSent.length)](it);
       });
       const w = uniqueWords(its.filter((x) => x.kind === 'word'));

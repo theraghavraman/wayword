@@ -35,9 +35,18 @@ Words are placed by how common they are. Sentences are placed by a difficulty sc
 npm start
 ```
 
-Then open http://127.0.0.1:8797. After the first visit it also works offline, for every language you have opened.
+Then open http://127.0.0.1:8797. After the first visit it also works offline, for every language you have opened, and an update keeps those languages. On a weak connection it starts from its own copy after three seconds.
 
 To put it on a phone, host this folder on any HTTPS static host, open it there and choose "Add to Home Screen".
+
+## New in 1.4.0
+
+- **Words:** tap a word to see its forms, sentences that use it, and when it comes up next. Any word of the course can be added to the review. The search ignores accents, and the list can be ordered by latest, due first or weakest.
+- **Moving in:** "I already have progress" on the first screen takes a progress code or file, so nobody has to set up the app first.
+- **English answers:** "I'll" and "I will", "cannot" and "can't", "favourite" and "favorite", "3" and "three" count as the same, and so do two swapped letters. A typo that makes another English word ("horse" for "house") is now a mistake.
+- **Saved lessons:** practice no longer takes the place of a lesson that waits on the line.
+- **Two phones:** mistakes that were put right, deleted sentences and removed friends no longer come back from the shared file. Erasing everything also stops the syncing. A week in the league is judged once.
+- **Smaller things:** a flight west does not end a streak; a session without answers is not a perfect run; pairs found by trying are not counted as known; the browser's Back button leaves the lesson and not the site; Enter in a Chinese or Hindi keyboard no longer sends the answer; the reminder stops counting days after a missed day.
 
 ## Your data
 
@@ -58,13 +67,13 @@ There is no server and no account. Progress stays on the device, and Wayword sen
 
 `android/` wraps the same files in a small Java shell. It adds what Android's web view lacks: text to speech, the microphone and a Back button that steps out of lessons. The files are copied in at build time, so there is only one copy to edit.
 
-Build it with `npm run apk`, which runs the tests and writes `wayword-<version>.apk` here. It needs Java 17 and the Android SDK (`android/local.properties` says where the SDK is). Raise `versionCode` and `versionName` in `android/app/build.gradle` for each new APK.
+Build it with `npm run apk`, which runs the tests and writes `wayword-<version>.apk` here. It needs Java 17 and the Android SDK (`android/local.properties` says where the SDK is). For each release, raise `version` in `package.json`, `VERSION` in `sw.js` and `versionName` in `android/app/build.gradle` together (`npm test` checks that they match), and `versionCode` for each new APK.
 
 The signing key is read from `~/Downloads/wayword-signing`. Back that folder up and never replace it: an APK signed with a different key will not install over an existing one.
 
 For Google Play, `npm run bundle` writes `wayword-<version>.aab`. Play needs a bundle, not an APK. `docs/play-launch.md` has the rest: the closed test, the forms and the store text.
 
-With an emulator running, `python3 android/walkthrough.py wayword-1.3.0.apk` installs the app, uses it like a new learner, opens every newer language and saves screenshots. Add `screens wayword-1.0.0.apk` to also check that updating from that version keeps progress. It only touches emulators, never a connected phone.
+With an emulator running, `python3 android/walkthrough.py wayword-1.4.0.apk` installs the app, uses it like a new learner, opens every newer language and saves screenshots. Add `screens wayword-1.0.0.apk` to also check that updating from that version keeps progress. It only touches emulators, never a connected phone.
 
 ## Test it
 
@@ -72,7 +81,7 @@ With an emulator running, `python3 android/walkthrough.py wayword-1.3.0.apk` ins
 npm test
 ```
 
-The tests check that every hand-written word (and at least 97% of the words in the long units) has a tap hint, that generated exercises can be solved in all thirteen languages and at every level, that no lesson repeats a sentence, that sentences get longer from level to level, that no voice commands or abuse are left, that the script lessons teach every letter of the first words, that two phones can be joined without losing progress, that the courses have the promised size, that each script accepts the usual ways of typing it and still rejects real mistakes, and that grading, streaks, tickets, scheduling, league and kiosk rules hold.
+The tests check that every hand-written word (and at least 97% of the words in the long units) has a tap hint, that generated exercises can be solved in all thirteen languages and at every level, that no lesson repeats a sentence, that sentences get longer from level to level, that no voice commands or abuse are left, that the script lessons teach every letter of the first words, that two phones can be joined without losing progress or bringing back what was removed, that every file is listed for offline use, that the courses have the promised size, that each script accepts the usual ways of typing it and still rejects real mistakes, and that grading, streaks, tickets, scheduling, league and kiosk rules hold.
 
 ## What is inside
 
@@ -113,7 +122,7 @@ This is only needed to change the selection. It needs Python 3 and about 900 MB 
 
 4. `tools/refine.py` removes sentences that do not belong in a course, corrects meanings, and deals the sentences out by difficulty. It also works on its own, without the downloads, on the files that are already in `js/data/`: see the top of the file.
 
-Corrections go into `tools/fixes.py` (before packing) or `tools/refine_lists.py` (after): better meanings, words and sentences that should not be taught, and hints. After a rebuild, raise the cache number in `sw.js`. If words have changed places, raise `EDITION` in `js/course.js` too, so that saved progress follows them.
+Corrections go into `tools/fixes.py` (before packing) or `tools/refine_lists.py` (after): better meanings, words and sentences that should not be taught, and hints. After a rebuild, raise `DATA` in `sw.js`. If words have changed places, raise `EDITION` in `js/course.js` too, so that saved progress follows them.
 
 ## Licence of the courses
 

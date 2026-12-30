@@ -15,7 +15,6 @@ import android.os.Build;
 
 import java.text.SimpleDateFormat;
 import java.util.Calendar;
-import java.util.Date;
 import java.util.Locale;
 
 /** One quiet notification a day, made by the phone itself. It stays away on days that already had a lesson. */
@@ -42,7 +41,13 @@ public class Reminder extends BroadcastReceiver {
     }
 
     private static String today() {
-        return new SimpleDateFormat("yyyy-MM-dd", Locale.US).format(new Date());
+        return day(0);
+    }
+
+    private static String day(int offset) {
+        Calendar at = Calendar.getInstance();
+        at.add(Calendar.DAY_OF_MONTH, offset);
+        return new SimpleDateFormat("yyyy-MM-dd", Locale.US).format(at.getTime());
     }
 
     /** Asks for the next alarm. It is not exact, so Android can group it with others and no special permission is needed. */
@@ -78,10 +83,13 @@ public class Reminder extends BroadcastReceiver {
             NotificationManager.IMPORTANCE_DEFAULT);
         channel.setSound(null, null);
         manager.createNotificationChannel(channel);
+        // The title was written after the last lesson and may count the days in motion. After a missed day that count is no longer true.
+        String title = day(-1).equals(s.getString("last", "")) ? s.getString("title", "") : "";
+        if (title.isEmpty()) title = c.getString(R.string.reminder_title);
         PendingIntent open = PendingIntent.getActivity(c, 0, new Intent(c, MainActivity.class)
             .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK | Intent.FLAG_ACTIVITY_CLEAR_TOP), PendingIntent.FLAG_IMMUTABLE);
         manager.notify(ID, new Notification.Builder(c, CHANNEL).setSmallIcon(R.drawable.ic_reminder)
-            .setColor(0xFFD4145A).setContentTitle(s.getString("title", c.getString(R.string.app_name)))
+            .setColor(0xFFD4145A).setContentTitle(title)
             .setContentText(s.getString("text", "")).setContentIntent(open).setAutoCancel(true).build());
     }
 }

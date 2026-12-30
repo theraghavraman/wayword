@@ -79,6 +79,37 @@ test('progress from the old order of the course follows its words', () => {
   assert.equal(P.moveProgress(c, es, EDITION), false); assert.equal(new Set(es.moved.values()).size, es.moved.size);
   for (const [a, b] of es.moved) assert.ok(es.items.get(a)?.kind === 'word' && es.items.get(b)?.kind === 'word');
 });
+test('a flight west, or a wrong clock, does not break the run or judge a week twice', () => {
+  const s = fresh(); for (const d of [14, 15, 16]) run(s, at(d)); run(s, at(15, 23)); assert.equal(s.streak.n, 3); run(s, at(16)); run(s, at(17)); assert.equal(s.streak.n, 4);
+  s.streak.last = '2030-01-01'; run(s, at(18)); assert.equal(s.streak.last, P.dayKey(at(18)), 'a clock that was years ahead is forgotten');
+  const w = fresh(); w.days = { [P.dayKey(at(20))]: 70 }; w.league.km = 70; P.tick(w, at(21, 1)); assert.equal(w.league.tier, 1); P.tick(w, at(20, 22)); assert.equal(w.league.km, 70); P.tick(w, at(21, 9)); assert.equal(w.league.tier, 1); assert.equal(w.league.km, 0); assert.equal(w.league.result.km, 70);
+});
+test('news of last week is gone a week later', () => {
+  const s = fresh(); s.league.km = 70; P.tick(s, at(21)); assert.equal(s.league.result.km, 70); P.tick(s, at(28)); assert.equal(s.league.result, null);
+});
+test('a session without a single answer is not a perfect run', () => {
+  const s = fresh(); assert.equal(run(s, at(14), { mode: 'listening', right: 0, combo: 0 }).perfect, false); assert.equal(s.stats.perfect, 0);
+});
+test('what was put right, deleted or removed stays away after joining, whichever device is newer', () => {
+  const a = fresh(), c = P.courseOf(a); P.miss(c, 's9-1', 1); P.miss(c, 's9-2', 1); c.own.push({ w: 'w0-0', t: 'Hola a todos.', at: 5 });
+  const card = fresh(); P.addFriend(a, P.friendCard(card, at(14)), 1); const file = P.migrate(JSON.parse(JSON.stringify(P.packed(a))));
+  P.fixed(c, 's9-1', 2); P.unwrite(c, 0, 2); P.dropFriend(a, card.id, 2);
+  for (const [x, y] of [[1, 9], [9, 1]]) {
+    a.rev = x; file.rev = y;
+    for (const m of [P.merge(a, file), P.merge(file, a)]) { assert.deepEqual(m.courses.es.mistakes, ['s9-2']); assert.deepEqual(m.courses.es.own, []); assert.deepEqual(m.friends, []); }
+  }
+  P.miss(c, 's9-1', 3); assert.ok(P.merge(a, file).courses.es.mistakes.includes('s9-1'), 'a new mistake counts again'); P.addFriend(a, P.friendCard(card, at(14)), 3); assert.equal(P.merge(a, file).friends.length, 1);
+  for (let i = 0; i < 400; i++) P.miss(c, `s50-${i}`, 10 + i); assert.ok(Object.keys(c.turned).length <= 300);
+});
+test('joining two devices judges a week once and keeps the itinerary of today', () => {
+  const a = fresh(); a.league.km = 130; a.days = { [P.dayKey(at(14))]: 130 }; const b = structuredClone(a); b.rev = 50; a.rev = 2; P.tick(a, at(21)); run(a, at(21));
+  for (const m of [P.merge(a, b), P.merge(b, a)]) { P.tick(m, at(21)); assert.equal(m.league.tier, 1); assert.equal(m.league.week, a.league.week); assert.equal(m.league.km, a.league.km); assert.equal(m.quests.prog.lessons, 1); }
+  const c = fresh(), d = structuredClone(c); c.league.km = 130; c.days = { [P.dayKey(at(14))]: 130 }; P.tick(d, at(21)); const m = P.merge(d, c); assert.equal(m.league.tier, 1, 'a week that only the other device travelled still counts'); assert.equal(m.league.week, d.league.week);
+});
+test('any word can be put on the review list', () => {
+  const c = P.newCourse(); P.reviewSoon(c, 'w20-1', at(14)); assert.deepEqual(P.dueItems(c, at(14)), ['w20-1']); P.record(c, 'w20-1', true, at(14)); assert.deepEqual(P.dueItems(c, at(14)), []);
+  P.reviewSoon(c, 'w20-1', at(14)); assert.deepEqual(P.dueItems(c, at(14)), ['w20-1']); assert.equal(c.items['w20-1'].b, 1, 'and keeps its strength');
+});
 test('kiosk checks the price and limits', () => {
   const s = fresh(); s.stamps = 10; assert.equal(P.buy(s, 'boost', at(14)), false);
   s.stamps = 400; assert.ok(P.buy(s, 'boost', at(14))); assert.equal(P.buy(s, 'boost', at(14)), false);
@@ -87,6 +118,7 @@ test('kiosk checks the price and limits', () => {
 });
 test('old or broken saves load safely', () => {
   assert.equal(P.migrate(null).v, 1); assert.equal(P.migrate({ v: 1, km: 7, streak: { n: 2 } }).streak.rest, 1); assert.equal(P.migrate({ v: 1, km: 7 }).km, 7);
+  assert.deepEqual(P.migrate({ v: 1, goal: 0, days: { '2026-12-14': 12, '2026-12-15': '<b>', x: 3 } }).days, { '2026-12-14': 12 }); assert.equal(P.migrate({ v: 1, goal: 0 }).goal, 20);
 });
 test('review records survive being packed for storage, and old saves still open', () => {
   const s = fresh(), c = P.courseOf(s); s.lang = 'es';

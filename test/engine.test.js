@@ -177,3 +177,14 @@ test('a repeated lesson brings spare sentences first', () => {
   const c = C.es, u = c.units.find((x) => x.more && x.sentences.filter((s) => s.lesson === 0).length > 8), own = u.sentences.filter((s) => s.lesson === 0), spare = own.slice(8).map((s) => s.id);
   assert.ok(!lessonSentences(c, u.id, 0).some((s) => spare.includes(s.id))); assert.ok(spare.every((id) => lessonSentences(c, u.id, 0, { again: true }).some((s) => s.id === id)));
 });
+test('English: short and long forms, both spellings, numbers and swapped letters are accepted', () => {
+  const known = knows(getCourse('es'), 'en'), ok = (a, b) => assert.equal(grade(a, [b], 'en', { known }).ok, true, `${a} / ${b}`), no = (a, b) => assert.equal(grade(a, [b], 'en', { known }).ok, false, `${a} / ${b}`);
+  for (const [a, b] of [['I will go', "I'll go"], ['I cannot swim', "I can't swim"], ['I will not go', "I won't go"], ['who is there', "Who's there?"], ['let us go', "Let's go."], ['my favorite color', 'My favourite colour'], ['I have 3 dogs', 'I have three dogs.'], ['he is 21', 'He is twenty-one.']]) { ok(a, b); ok(b, a); }
+  ok('the hosue is big', 'The house is big.');
+  for (const [a, b] of [['I will go', "I won't go"], ['I have 3 dogs', 'I have thirteen dogs'], ['it is four', 'it is for'], ['quiet good', 'quite good'], ['the horse is big', 'the house is big']]) no(a, b);
+});
+test('word tiles ask the same question as the sentence they replace', () => {
+  const es = getCourse('es'); let seen = 0;
+  for (let k = 0; k < 400 && seen < 5; k++) for (const e of buildLesson(es, { mode: 'practice', ids: es.units[20].words.slice(0, 4).map((w) => w.id), rnd: rngFrom(k) })) if (e.write && e.from) { seen++; const t = asTiles(es, e); assert.equal(t.prompt, e.prompt); assert.equal(t.item, e.item); }
+  assert.ok(seen);
+});

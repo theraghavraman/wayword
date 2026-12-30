@@ -2,9 +2,9 @@
 import { S, save, reset, savedLesson, saveLesson, exportCode, importCode, progressText, takeIn, trouble } from './store.js';
 import * as P from './progress.js';
 import { LANGS } from './content.js';
-import { loadCourse, EDITION, LEVELS } from './course.js';
+import { loadCourse, tokens, EDITION, LEVELS } from './course.js';
 import * as Care from './care.js';
-import { shuffle } from './engine.js';
+import { norm, searchKey, shuffle } from './engine.js';
 import * as Play from './lesson.js';
 import { say, canHear, speechKind, sfx, native } from './audio.js';
 import { icon, snail, sticker, scene, poster, picture } from './art.js';
@@ -33,11 +33,12 @@ let step = 0;
 function onboard() {
   document.body.dataset.view = 'onboard'; bars();
   const langCard = ([k, l]) => `<button class="lang" data-act="setlang" data-k="${k}" data-tone="${l.color}"><strong lang="${k}">${l.hello}</strong><span>${l.name}</span></button>`;
+  const goBack = `<button class="round prev" data-act="stepback" aria-label="Back">${icon('next')}</button>`;
   const steps = [
-    () => `<section class="welcome">${poster()}<div class="intro"><h1>Wayword</h1><p>Learn a language one stop at a time, with a snail who is never in a hurry.</p><button class="btn inv" data-act="step">Get on board</button></div>${snail({ mood: 'happy', cls: 'guide', stickers: ['three', 'gold', 'line'] })}</section>`,
-    () => `<section class="setup"><h1>Where to?</h1><p>Pick a language. You can add others later.</p><div class="langs">${Object.entries(LANGS).map(langCard).join('')}</div></section>`,
-    () => `<section class="setup"><h1>How far each day?</h1><p>A lesson is about 15 km and takes three or four minutes.</p><div class="opts">${[[10, 'A short hop', 'One lesson'], [20, 'A steady ride', 'One or two lessons'], [40, 'The scenic route', 'Three lessons'], [60, 'Express', 'Four or five lessons']].map(([n, a, b]) => `<button class="opt two" data-act="setgoal" data-n="${n}"><span>${a}<small>${b}</small></span><b>${n} km</b></button>`).join('')}</div></section>`,
-    () => `<section class="setup">${snail({ cls: 'mid' })}<h1>Know any ${course().name} yet?</h1><div class="opts">${course().abc ? `<button class="opt two" data-act="fresh" data-letters="learn"><span>I am new to it<small>${course().abc.kind === 'characters' ? 'Start with tones and the first characters' : `Start with the ${course().letters} letters`}</small></span></button><button class="opt two" data-act="fresh" data-letters="known"><span>I can read ${course().letters} already<small>Start with the first words</small></span></button>` : `<button class="opt two" data-act="fresh"><span>I am new to it<small>Start at the first stop</small></span></button>`}<button class="opt two" data-act="place"><span>I know some<small>A test from A1 to B2 finds your stop</small></span></button></div></section>`,
+    () => `<section class="welcome">${poster()}<div class="intro"><h1>Wayword</h1><p>Learn a language one stop at a time, with a snail who is never in a hurry.</p><button class="btn inv" data-act="step">Get on board</button><button class="link" data-act="restore">I already have progress</button></div>${snail({ mood: 'happy', cls: 'guide', stickers: ['three', 'gold', 'line'] })}</section>`,
+    () => `<section class="setup">${goBack}<h1>Where to?</h1><p>Pick a language. You can add others later.</p><div class="langs">${Object.entries(LANGS).map(langCard).join('')}</div></section>`,
+    () => `<section class="setup">${goBack}<h1>How far each day?</h1><p>A lesson is about 15 km and takes three or four minutes.</p><div class="opts">${[[10, 'A short hop', 'One lesson'], [20, 'A steady ride', 'One or two lessons'], [40, 'The scenic route', 'Three lessons'], [60, 'Express', 'Four or five lessons']].map(([n, a, b]) => `<button class="opt two" data-act="setgoal" data-n="${n}"><span>${a}<small>${b}</small></span><b>${n} km</b></button>`).join('')}</div></section>`,
+    () => `<section class="setup">${goBack}${snail({ cls: 'mid' })}<h1>Know any ${course().name} yet?</h1><div class="opts">${course().abc ? `<button class="opt two" data-act="fresh" data-letters="learn"><span>I am new to it<small>${course().abc.kind === 'characters' ? 'Start with tones and the first characters' : `Start with the ${course().letters} letters`}</small></span></button><button class="opt two" data-act="fresh" data-letters="known"><span>I can read ${course().letters} already<small>Start with the first words</small></span></button>` : `<button class="opt two" data-act="fresh"><span>I am new to it<small>Start at the first stop</small></span></button>`}<button class="opt two" data-act="place"><span>I know some<small>A test from A1 to B2 finds your stop</small></span></button></div></section>`,
   ];
   app.innerHTML = steps[step]();
   scrollTo(0, 0);
@@ -48,10 +49,18 @@ const view = () => { const h = location.hash.slice(1); return [...TABS.map((t) =
 function shell(html, side = '') {
   const v = view(), l = LANGS[S.lang];
   document.body.dataset.view = 'main';
+  const back_ = holdFocus();
   app.innerHTML = `<nav class="tabs" aria-label="Main"><a class="brand" href="#line">${snail({ hat: S.hat })}<span>Wayword</span></a>${TABS.map(([id, t, i]) => `<a href="#${id}" ${v === id ? 'aria-current="page"' : ''}>${icon(i)}<span>${t}</span></a>`).join('')}</nav>
     <div class="page"><header class="top"><button data-act="langs" aria-label="Change language, now ${l.name}"><b lang="${S.lang}">${l.own}</b>${icon('swap', 18)}</button>
       <a href="#me" title="Days in motion">${icon('flame', 20)}<b>${S.streak.n}</b></a><a href="#kiosk" title="Stamps">${icon('stamp', 20)}<b>${S.stamps}</b></a>${S.relaxed ? '' : `<button data-act="tickets" title="Tickets">${icon('ticket', 20)}<b>${S.tickets.n}</b></button>`}<a href="#options" aria-label="Options">${icon('gear', 20)}</a></header>
       <main class="body ${side ? 'with' : ''}"><div class="main">${html}</div>${side ? `<aside>${side}</aside>` : ''}</main></div>`;
+  back_();
+}
+// Drawing a screen again replaces every button. Whoever uses a keyboard or a screen reader should stay where they were.
+function holdFocus() {
+  const el = document.activeElement; if (!el || el === document.body || !app.contains(el)) return () => {};
+  const at = el.id ? `#${el.id}` : el.dataset.act ? `[data-act="${el.dataset.act}"]${['k', 'v', 'id', 'u', 'i', 'd', 't'].filter((k) => el.dataset[k] !== undefined).map((k) => `[data-${k}="${CSS.escape(el.dataset[k])}"]`).join('')}` : el.matches('.tabs a, .top a') ? `${el.closest('nav') ? '.tabs' : '.top'} a[href="${el.getAttribute('href')}"]` : '';
+  return () => { const n = at && $(at, app); if (!n) return; n.focus({ preventScroll: true }); if (n.type === 'search') n.setSelectionRange(n.value.length, n.value.length); };
 }
 
 /* ---------- the line ---------- */
@@ -117,19 +126,48 @@ function shelf(u, type, title, again) {
   const s = u.stops.find((x) => x.type === type), ok = P.isDone(mine(), s.id);
   return `<button class="mode slim" data-act="stop" data-id="${s.id}" data-tone="${u.color}" ${ok ? '' : 'disabled'}>${icon(type === 'story' ? 'story' : 'note', 28)}<span><b>${esc(title)}</b><small>${ok ? again : `${u.level}, opens in unit ${u.id + 1}`}</small></span>${icon('next')}</button>`;
 }
-let q = '', shown = 60;
+let q = '', shown = 60, order = 'new';
+// What the search looks through, prepared once for each course: accents, capitals and spelling habits do not matter.
+const squash = (s) => searchKey(s, 'x').replace(/[ '-]/g, '');
+const index = (co) => (co.index ??= [...co.items.values()].filter((x) => x.kind === 'word').map((x) => ({ x, en: x.en.map((e) => searchKey(e, 'en')), t: x.t.map((t) => searchKey(t, co.lang)), r: co.letters ? squash(co.roman(x.t[0])) : '' })));
+function find(co, text) {
+  const en = searchKey(text, 'en'), t = searchKey(text, co.lang), r = co.letters && /[a-z]/i.test(text) ? squash(text) : '', whole = (s, f) => ` ${s.replace(/[,']/g, ' ')} `.includes(` ${f} `), bare = (s) => s.replace(/^(to|the|an?) /, '');
+  const rank = (w) => (w.t.includes(t) || (r && w.r === r) || w.en[0].split(', ').concat(bare(w.en[0])).map(bare).includes(en) ? 0 : (t && whole(w.t[0], t)) || (en && whole(w.en[0], en)) ? 1 : en && w.en.some((e) => whole(e, en)) ? 2 : 3);
+  return index(co).filter((w) => (en && w.en.some((e) => e.includes(en))) || (t && w.t.some((x) => x.includes(t))) || (r && w.r.includes(r))).map((w) => [rank(w), w.x]).sort((a, b) => a[0] - b[0]).map((w) => w[1]);
+}
 function wordRows() {
-  const c = mine(), co = course(), f = q.trim().toLowerCase(), hear = canHear(co.tts);
-  const all = [...co.items.values()].filter((x) => x.kind === 'word' && (f ? `${x.en.join(' ')} ${x.t.join(' ')} ${co.letters ? co.roman(x.t[0]) : ''}`.toLowerCase().includes(f) : c.items[x.id]));
+  const c = mine(), co = course(), f = q.trim(), hear = canHear(co.tts);
+  const met = () => Object.keys(c.items).filter((k) => k[0] === 'w').map((k) => co.items.get(k)).filter(Boolean);
+  const sorted = { new: (l) => l.reverse(), due: (l) => l.sort((a, b) => c.items[a.id].due - c.items[b.id].due || c.items[a.id].b - c.items[b.id].b), weak: (l) => l.sort((a, b) => c.items[a.id].b - c.items[b.id].b || c.items[a.id].due - c.items[b.id].due) };
+  const all = f ? find(co, f) : sorted[order](met());
   if (!all.length) return `<p class="empty">${f ? 'No match.' : 'Words you meet in lessons collect here, with how well you know each one. Search to look up any word in the course.'}</p>`;
-  if (f) { const whole = (s) => ` ${s.toLowerCase()} `.replace(/[,']/g, ' ').includes(` ${f} `), first = (x) => (x.t[0].toLowerCase() === f || x.en[0].toLowerCase().split(/, |^to |^the /).includes(f) ? 0 : whole(x.t[0]) || whole(x.en[0]) ? 1 : x.en.some(whole) ? 2 : 3); all.sort((a, b) => first(a) - first(b)); }
   const grip = (w) => { const it = c.items[w.id]; if (!it) return `<div class="grip"><small>Unit ${w.unit + 1}</small></div>`;
     const b = P.strength(c, w.id), due = it.due - now(); return `<div class="grip" role="img" aria-label="Strength ${b} of 6"><span>${[1, 2, 3, 4, 5, 6].map((i) => `<i class="${i <= b ? 'on' : ''}"></i>`).join('')}</span><small>${due <= 0 ? 'Review now' : `In ${plural(Math.ceil(due / P.DAY), 'day')}`}</small></div>`; };
-  return `<ul class="vocab">${all.slice(0, shown).map((w) => `<li>${hear ? `<button class="round" data-act="speakword" data-t="${esc(w.t[0])}" aria-label="Play ${esc(w.t[0])}">${icon('sound')}</button>` : ''}<div><b lang="${co.lang}">${esc(w.t[0])}</b>${co.letters ? `<i>${esc(co.roman(w.t[0]))}</i>` : ''}<span>${esc(w.en[0])}</span></div>${grip(w)}</li>`).join('')}</ul>${all.length > shown ? `<button class="btn ghost wide" data-act="morewords">Show more of ${all.length.toLocaleString()}</button>` : ''}`;
+  const sort = !f && all.length > 5 ? `<div class="seg sort" role="group" aria-label="Order">${[['new', 'Latest'], ['due', 'Due first'], ['weak', 'Weakest']].map(([k, t]) => `<button data-act="order" data-k="${k}" aria-pressed="${order === k}">${t}</button>`).join('')}</div>` : '';
+  return `${sort}<ul class="vocab">${all.slice(0, shown).map((w) => `<li>${hear ? `<button class="round" data-act="speakword" data-t="${esc(w.t[0])}" aria-label="Play ${esc(w.t[0])}">${icon('sound')}</button>` : ''}<button class="word" data-act="word" data-id="${w.id}"><b lang="${co.lang}">${esc(w.t[0])}</b>${co.letters ? `<i>${esc(co.roman(w.t[0]))}</i>` : ''}<span>${esc(w.en[0])}</span></button>${grip(w)}</li>`).join('')}</ul>${all.length > shown ? `<button class="btn ghost wide" data-act="morewords">Show more of ${all.length.toLocaleString()}</button>` : ''}`;
+}
+/** Sentences that use a word: from its own lesson first, then from the units after it, then from anywhere. */
+function examples(w, most = 4) {
+  const co = course(), forms = co.formsOf(w).map((x) => norm(x, co.lang)), one = new Set(forms.filter((x) => !x.includes(' '))), many = forms.filter((x) => x.includes(' '));
+  const uses = (s) => { const t = s.t[0]; if (co.joined) return forms.some((x) => t.replace(/\u200b/g, '').includes(x)); return tokens(t).some((k) => one.has(norm(k, co.lang))) || (many.length && many.some((x) => ` ${norm(t, co.lang)} `.includes(` ${x} `))); };
+  const out = [], look = (list) => { for (const s of list) { if (out.length >= most) return; if (!out.includes(s) && uses(s)) out.push(s); } };
+  look(co.units[w.unit].sentences.filter((s) => s.lesson === w.lesson)); look(co.units[w.unit].sentences);
+  for (let u = w.unit + 1; u < co.units.length && out.length < most; u++) look(co.units[u].sentences);
+  for (let u = w.unit - 1; u >= 0 && out.length < most; u--) look(co.units[u].sentences);
+  return out;
+}
+/** Everything the course knows about one word. */
+async function wordSheet(id) {
+  const co = course(), c = mine(), w = co.items.get(id), it = c.items[id], hear = canHear(co.tts), play_ = (t) => (hear ? `<button class="round" data-act="speakword" data-t="${esc(t)}" aria-label="Play">${icon('sound')}</button>` : '');
+  const bare = new Set(w.t.map((t) => t.toLowerCase())), forms = co.formsOf(w).filter((x) => !bare.has(x) && !w.t.some((t) => t.toLowerCase().endsWith(` ${x}`) || t.toLowerCase().endsWith(`'${x}`))).slice(0, 12), ex = examples(w), due = it && it.due <= now();
+  const state = !it ? `Taught in ${co.units[w.unit].level}, unit ${w.unit + 1}. You have not met it yet.` : `Strength ${P.strength(c, id)} of 6. ${due ? 'Ready to review now.' : `Next review in ${plural(Math.ceil((it.due - now()) / P.DAY), 'day')}.`}`;
+  const a = await ask(`<div class="entry"><div class="head">${play_(w.t[0])}<h2 lang="${co.lang}">${esc(w.t[0])}</h2>${co.letters ? `<i>${esc(co.roman(w.t[0]))}</i>` : ''}</div><p>${esc(w.en.join('; '))}</p>${w.t.length > 1 ? `<p class="soft">Also: <span lang="${co.lang}">${esc(w.t.slice(1).join(', '))}</span></p>` : ''}${forms.length ? `<p class="soft">Forms: <span lang="${co.lang}">${esc(forms.join(co.rtl ? '، ' : ', '))}</span></p>` : ''}
+    ${ex.length ? `<h3>In a sentence</h3><ul class="samples">${ex.map((s) => `<li>${play_(s.t[0])}<div><p lang="${co.lang}">${esc(s.t[0])}</p>${co.letters && S.roman ? `<small>${esc(co.roman(s.t[0]))}</small>` : ''}${s.en[0] ? `<span>${esc(s.en[0])}</span>` : ''}</div></li>`).join('')}</ul>` : ''}<p class="soft state">${state}</p></div>`, due ? [{ label: 'Close', act: '', kind: 'ghost' }] : [{ label: it ? 'Review it today' : 'Add to my review', act: 'add' }]);
+  if (a === 'add') { P.reviewSoon(c, id, now()); save(); render(); toast('It will come up in your next review'); }
 }
 function wordsView() {
   const n = Object.keys(mine().items).filter((k) => k[0] === 'w').length, co = course(), total = co.units.reduce((s, u) => s + u.words.length, 0);
-  shell(`<h1>Words</h1><p>You have met ${n.toLocaleString()} of the ${total.toLocaleString()} words in the ${co.name} course.</p><label class="find">${icon('search')}<input id="find" type="search" placeholder="Search all words, in either language" value="${esc(q)}" aria-label="Search words"></label><div data-words>${wordRows()}</div>${mine().own.length ? `<h2 class="mine">Sentences you wrote</h2><ul class="vocab">${mine().own.slice(0, 30).map((x, i) => `<li>${canHear(co.tts) ? `<button class="round" data-act="speakword" data-t="${esc(x.t)}" aria-label="Play">${icon('sound')}</button>` : ''}<div><b lang="${co.lang}">${esc(x.t)}</b></div><button class="round" data-act="unown" data-i="${i}" aria-label="Delete this sentence">${icon('x')}</button></li>`).join('')}</ul>` : ''}`);
+  shell(`<h1>Words</h1><p>You have met ${n.toLocaleString()} of the ${total.toLocaleString()} words in the ${co.name} course.</p><label class="find">${icon('search')}<input id="find" type="search" placeholder="Search in either language" value="${esc(q)}" aria-label="Search words"></label><div data-words>${wordRows()}</div>${mine().own.length ? `<h2 class="mine">Sentences you wrote</h2><ul class="vocab">${mine().own.slice(0, 30).map((x, i) => `<li>${canHear(co.tts) ? `<button class="round" data-act="speakword" data-t="${esc(x.t)}" aria-label="Play">${icon('sound')}</button>` : ''}<div><b lang="${co.lang}">${esc(x.t)}</b></div><button class="round" data-act="unown" data-i="${i}" aria-label="Delete this sentence">${icon('x')}</button></li>`).join('')}</ul>` : ''}`);
 }
 function leagueView() {
   const rows = P.standings(S, now()), end = new Date(`${S.league.week}T00:00:00`); end.setDate(end.getDate() + 7);
@@ -214,7 +252,9 @@ function render() {
   if (!course()) return; // still loading
   VIEWS[view()]();
 }
-function play(opts) { document.body.dataset.view = 'play'; hideHint(); Play.start(app, opts, back); }
+// In a browser, the Back button should leave the lesson, not the site: an extra step in the history catches it.
+function enter() { document.body.dataset.view = 'play'; hideHint(); if (!native && !history.state?.play) history.pushState({ play: true }, ''); }
+function play(opts) { enter(); Play.start(app, opts, back); }
 // After a lesson: tell the phone that today is done, bring the other device up to date, and offer a reminder once.
 async function after() {
   Care.plan(); joinFile();
@@ -229,7 +269,7 @@ async function joinFile(force = false) {
   if (force && r.error !== 'cancelled') toast(r.ok ? 'Both devices are up to date' : why[r.error] || 'The file could not be opened. Check your Drive app, then try again.');
   return r;
 }
-function back() { if (!S.onboarded) { S.onboarded = true; save(); } after(); render(); if (view() === 'line') requestAnimationFrame(toHere); }
+function back() { if (!native && history.state?.play) history.back(); if (!S.onboarded) { S.onboarded = true; save(); } after(); render(); if (view() === 'line') requestAnimationFrame(toHere); }
 
 /** The lesson that was left half way, if this version of the course still has everything in it. */
 function unfinished() {
@@ -245,7 +285,7 @@ async function openStop(id) {
     await ask(`<div class="gift">${icon('parcel', 96)}</div><h2>${n} stamps</h2><p>Somebody left this parcel on the platform. It is yours now.</p>`, [{ label: 'Take it', act: 'ok' }]);
     return back();
   }
-  if (saved?.stop === id && saved.lang === S.lang && saved.queue?.length) { document.body.dataset.view = 'play'; return Play.resume(app, saved, back); }
+  if (saved?.stop === id && saved.lang === S.lang && saved.queue?.length) { enter(); return Play.resume(app, saved, back); }
   if (s.type === 'story' || s.type === 'grammar') return play({ mode: s.type, stop: id, unit: s.unit });
   if (s.type === 'letters') return play({ mode: 'letters', stop: id, group: s.group });
   const go = (mode) => { if (!S.relaxed && S.tickets.n === 0) return tickets(); play({ mode, stop: id, unit: s.unit, lesson: s.lesson }); };
@@ -272,10 +312,25 @@ function rename() { return new Promise((resolve) => {
   document.body.append(d); d.showModal(); $('#name', d).select();
 }); }
 async function synced(r) { if (r.error === 'cancelled') return; if (r.changed) { lineView.at = null; await ready(S.lang); } render(); toast(r.ok ? 'Done. This phone and the file are joined' : r.error === 'foreign' ? 'That file is not a Wayword progress file.' : 'The file could not be used. Try another place.'); if (r.error) { Care.stopSync(); render(); } }
+/** A new phone, or a new browser: bring the old progress along before choosing anything. */
+async function restore() {
+  let text = ''; const a = ask(`<h2>Welcome back</h2><p>${Care.canSyncFile ? 'Open the file that your other phone shares, or paste a progress code.' : 'Open a progress file, or paste a progress code.'} You make both in Options on the other device.</p><textarea id="code" rows="4" aria-label="Progress code" placeholder="Paste a progress code here"></textarea><input type="file" id="oldfile" accept=".wayword,.json,.txt,application/json,text/plain" hidden>`, [{ label: 'Use this code', act: 'code' }, { label: Care.canSyncFile ? 'Open the shared file' : 'Open a progress file', act: 'file', kind: 'ghost' }]);
+  const box = [...document.querySelectorAll('dialog #code')].at(-1), file = [...document.querySelectorAll('#oldfile')].at(-1); box.addEventListener('input', () => { text = box.value; });
+  const what = await a; let ok = false;
+  if (what === 'code') { if (!text.trim()) return toast('Paste the code first.'); ok = importCode(text); if (!ok) return toast('That code is not valid. Copy the whole code and try again.'); }
+  else if (what === 'file' && Care.canSyncFile) { const r = await Care.chooseFile(false); if (r.error === 'cancelled') return; ok = !!r.ok; if (!ok) { Care.stopSync(); return toast('That file could not be used. Pick the one your other phone made.'); } }
+  else if (what === 'file') { const f = await new Promise((done) => { file.onchange = () => done(file.files[0]); file.oncancel = () => done(null); file.click(); }); if (!f) return; ok = !!takeIn(await f.text()); if (!ok) return toast('That file is not a Wayword progress file.'); }
+  if (!ok) return;
+  lineView.at = null; await boot(); toast(S.onboarded ? 'Welcome back. Your progress is here' : 'That copy was still empty, so choose a language to begin.');
+}
 const weakest = (n) => { const c = mine(), due = P.dueItems(c, now()), first = new Set(due); const rest = Object.entries(c.items).filter(([k]) => !first.has(k)).sort((a, b) => a[1].b - b[1].b || a[1].due - b[1].due).map(([k]) => k); return shuffle([...due, ...rest].slice(0, n)); };
 
 const ACT = {
   step: () => { step++; onboard(); },
+  stepback: () => { step = Math.max(0, step - 1); onboard(); },
+  restore,
+  word: (b) => wordSheet(b.dataset.id),
+  order: (b) => { order = b.dataset.k; shown = 60; render(); },
   setlang: async (b) => { const k = b.dataset.k; if (!await ready(k)) return toast(`${LANGS[k].name} did not load. Check your connection and try again.`); S.lang = k; mine(); step = 2; save(); onboard(); },
   retry: () => boot(),
   level: (b) => { level = b.dataset.k; opened = null; const u = P.currentStop(course(), mine())?.unit; if (course().units[u]?.level === level) opened = u; render(); scrollTo(0, 0); },
@@ -289,10 +344,10 @@ const ACT = {
   notes: (b) => { const u = course().units[+b.dataset.u]; ask(`<h2>${esc(u.title)}: travel notes</h2>${u.notes.length ? `<ul class="tips">${u.notes.map((n) => `<li>${esc(n)}</li>`).join('')}</ul>` : ''}<table><tbody>${u.words.map((w) => `<tr><td lang="${S.lang}"><b>${esc(w.t[0])}</b>${course().letters ? ` <small>${esc(course().roman(w.t[0]))}</small>` : ''}</td><td>${esc(w.en[0])}</td></tr>`).join('')}</tbody></table>`, [{ label: 'Close', act: 'ok' }]); },
   skipunit: async (b) => { const u = +b.dataset.u; if (await ask(`${snail({ hat: S.hat })}<h2>Skip to ${esc(course().units[u].title)}?</h2><p>Pass a test on ${esc(course().units[u - 1].title)} with fewer than three misses and everything before this unit is marked as done.</p>`, [{ label: 'Take the test', act: 'go' }])) play({ mode: 'skip', unit: u - 1 }); },
   tickets, langs, rename,
-  unown: (b) => { mine().own.splice(+b.dataset.i, 1); save(); render(); },
+  unown: (b) => { P.unwrite(mine(), +b.dataset.i); save(); render(); },
   mycard: async () => { if (!S.name) await rename(); const card = P.friendCard(S, now()); save(); const r = await Care.share(`Learn ${LANGS[S.lang].name} with me on Wayword. My travel card: ${card}`); if (r === 'copied') toast('Card copied. Paste it into any chat'); if (r === 'failed') { $('#card').value = card; $('#card').select(); toast('Copy the card from the box'); } },
   addcard: () => { const t = $('#card'); if (!t.value.trim()) return t.focus(); const f = P.addFriend(S, t.value); if (f.id) { save(); render(); toast(`${f.name} is on the board`); } else toast({ self: 'That is your own card. Send it to a friend.', old: 'You already have a newer card from this friend.', full: 'The board is full. Remove a friend first.' }[f] || 'There is no card in that text. Paste the whole message.'); },
-  unfriend: async (b) => { const f = S.friends.find((x) => x.id === b.dataset.id); if (f && await ask(`<h2>Remove ${esc(f.name)}?</h2><p>You can add them again with a new card.</p>`, [{ label: 'Remove', act: 'go' }])) { S.friends = S.friends.filter((x) => x !== f); save(); render(); } },
+  unfriend: async (b) => { const f = S.friends.find((x) => x.id === b.dataset.id); if (f && await ask(`<h2>Remove ${esc(f.name)}?</h2><p>You can add them again with a new card.</p>`, [{ label: 'Remove', act: 'go' }])) { P.dropFriend(S, f.id); save(); render(); } },
   ics: () => Care.download('wayword-reminder.ics', Care.calendarFile(), 'text/calendar'),
   savefile: () => Care.download('progress.wayword', progressText(), 'application/json'),
   openfile: () => $('#file').click(),
@@ -310,8 +365,8 @@ const ACT = {
   month: (b) => { month = Math.min(0, month + +b.dataset.d); $('.cal', app).outerHTML = calendar(); },
   seg: (b) => { const { k, v } = b.dataset; S[k] = k === 'goal' ? +v : v; save(); render(); },
   export: async () => { const code = exportCode(), t = $('#code'); t.value = code; try { await navigator.clipboard.writeText(code); toast('Progress code copied'); } catch { t.select(); toast('Copy the code from the box'); } },
-  import: async () => { const v = $('#code').value; if (!v.trim()) return $('#code').focus(); if (await ask('<h2>Replace your progress?</h2><p>What is saved here will be overwritten by the code.</p>', [{ label: 'Replace it', act: 'go' }])) { if (importCode(v)) { saveLesson(null); toast('Progress restored'); location.hash = 'line'; lineView.at = null; boot(); } else toast('That code is not valid. Copy the whole code and try again.'); } },
-  reset: async () => { if (await ask('<h2>Erase everything?</h2><p>This deletes your progress in every language. It cannot be undone.</p>', [{ label: 'Erase', act: 'go', kind: 'warn' }])) { reset(); Care.plan(); step = 0; location.hash = 'line'; render(); } },
+  import: async () => { const v = $('#code').value; if (!v.trim()) return $('#code').focus(); if (await ask('<h2>Replace your progress?</h2><p>What is saved here will be overwritten by the code.</p>', [{ label: 'Replace it', act: 'go' }])) { if (importCode(v)) { const shared = Care.syncName(); if (shared) Care.stopSync(); saveLesson(null); toast(shared ? 'Progress restored. Syncing is off, so the shared file cannot mix the old progress back in' : 'Progress restored'); location.hash = 'line'; lineView.at = null; boot(); } else toast('That code is not valid. Copy the whole code and try again.'); } },
+  reset: async () => { const shared = Care.syncName(); if (await ask(`<h2>Erase everything?</h2><p>This deletes your progress in every language. It cannot be undone.${shared ? ` Syncing stops too. The shared file ${esc(shared)} is not deleted, so remove it yourself if you want it gone.` : ''}</p>`, [{ label: 'Erase', act: 'go', kind: 'warn' }])) { if (shared) Care.stopSync(); reset(); Care.plan(); step = 0; location.hash = 'line'; render(); } },
 };
 
 document.addEventListener('click', (e) => {
@@ -333,6 +388,7 @@ document.addEventListener('change', async (e) => {
 document.addEventListener('change', (e) => { const k = e.target.dataset?.opt; if (k) { S[k] = e.target.checked; save(); render(); } });
 document.addEventListener('keydown', (e) => { if (e.key === 'Escape') hideHint(); Play.key(e); });
 addEventListener('scroll', hideHint, { passive: true });
+if (!native) addEventListener('popstate', () => { if (Play.active()) { history.pushState({ play: true }, ''); window.waywordBack(); } });
 addEventListener('hashchange', () => { if (!Play.active()) { render(); scrollTo(0, 0); } });
 document.addEventListener('visibilitychange', () => { if (!document.hidden && !Play.active() && S.onboarded && view() !== 'options') render(); });
 const voicesReady = () => { if (!Play.active() && S.onboarded && ['practice', 'words', 'options'].includes(view()) && document.activeElement?.id !== 'find') render(); };
@@ -343,7 +399,7 @@ if ('scrollRestoration' in history) history.scrollRestoration = 'manual';
 const FULL = () => `Your progress could not be saved. ${native ? 'The phone' : 'This device'} may be out of space.`;
 addEventListener('wayword-unsaved', () => toast(FULL()));
 addEventListener('wayword-changed', () => { if (!Play.active() && S.onboarded && !document.querySelector('dialog[open]')) render(); });
-async function boot() { if (S.lang && !LANGS[S.lang]) S.lang = 'es'; if (S.lang && !await ready(S.lang)) return stuck(S.lang); render(); }
+async function boot() { if (S.lang && !LANGS[S.lang]) S.lang = 'es'; if (!S.lang) S.onboarded = false; if (S.lang && !await ready(S.lang)) return stuck(S.lang); render(); }
 // The phone calls this when notifications were not allowed.
 window.waywordNoReminder = () => { S.remind.on = false; save(); Care.plan(); if (!Play.active() && view() === 'options') render(); toast('Notifications are off for Wayword. Allow them in your phone\'s settings.'); };
 boot().then(() => {

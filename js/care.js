@@ -56,7 +56,9 @@ export async function syncNow(force = false) {
   try {
     const got = await ask(() => app.syncRead()); if (got.error) return got;
     let changed = false;
-    if (got.text?.trim()) { const r = takeIn(got.text); if (!r) return { error: 'foreign' }; changed = r === 'merged'; if (r === 'same') return { ok: true, changed }; }
+    if (got.text?.trim()) { const r = takeIn(got.text);
+      // A phone that switched off while writing leaves half of our own file behind. This device still has everything, so it writes it again.
+      if (!r && !/^\{"v":1,"name":/.test(got.text)) return { error: 'foreign' }; changed = r === 'merged'; if (r === 'same') return { ok: true, changed }; }
     const put = await ask(() => app.syncWrite(progressText())); return put.error ? put : { ok: true, changed };
   } finally { busy = false; }
 }

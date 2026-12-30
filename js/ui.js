@@ -25,14 +25,15 @@ export function showHint(btn) {
   document.body.append(tip);
   const r = btn.getBoundingClientRect(), w = tip.offsetWidth;
   tip.style.left = `${Math.max(8, Math.min(innerWidth - w - 8, r.left + r.width / 2 - w / 2))}px`;
-  tip.style.top = `${r.bottom + 8}px`;
+  const h = tip.offsetHeight, floor = innerHeight - ($('.play > footer')?.offsetHeight || 0); // above the word if there is no room below it
+  tip.style.top = `${r.bottom + 8 + h > floor && r.top - h - 8 > 0 ? r.top - h - 8 : r.bottom + 8}px`;
 }
 export const hideHint = () => { tip?.remove(); tip = null; };
 
 export function toast(msg) {
   document.querySelector('.toast')?.remove();
   const t = document.createElement('div'); t.className = 'toast'; t.setAttribute('role', 'status'); t.textContent = msg;
-  document.body.append(t); setTimeout(() => t.remove(), 2600);
+  document.body.append(t); setTimeout(() => t.remove(), Math.max(2600, 1200 + msg.length * 55)); // long messages stay long enough to read
 }
 
 /** Modal dialog. buttons: [{label, act, kind}]; resolves with act or null. */
