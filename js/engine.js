@@ -1,5 +1,6 @@
 // Exercise generation and grading. No DOM access; every exercise is plain JSON so a lesson can be saved and resumed.
-import { tokens, strip, senses, LEVELS } from './course.js';
+import { tokens, strip, senses, LEVELS, SIZE } from './course.js';
+import { letterLesson } from './scripts.js';
 
 /* ---------- small helpers ---------- */
 export function rngFrom(seed) {
@@ -89,6 +90,12 @@ function typo(given, want, known) {
   return slip;
 }
 
+// Languages that usually leave these out, because the verb already says who is meant. Saying them, or not, is not a mistake.
+const PRONOUNS = Object.fromEntries(Object.entries({
+  es: 'yo tú él ella usted nosotros nosotras vosotros vosotras ellos ellas ustedes', la: 'ego tu nos vos', el: 'εγώ εσύ αυτός αυτή εμείς εσείς αυτοί', fa: 'من تو او ما شما آنها', ar: 'أنا أنت هو هي نحن أنتم هم', hi: 'मैं तुम आप हम',
+}).map(([l, x]) => [l, new Set(x.split(' ').map((w) => norm(w, l)))]));
+const withoutPronouns = (s, lang) => s.split(' ').filter((w) => !PRONOUNS[lang].has(w)).join(' ');
+
 /** Is this normalised word a real word of the course? Used to tell a typo from a different word. */
 export function knows(course) {
   const forms = new Set(course.forms().map((k) => fold(norm(k, course.lang))));
@@ -96,7 +103,7 @@ export function knows(course) {
 }
 
 /** Grade a written answer. Returns { ok, note, solution }. */
-export function grade(input, answers, lang, { known, roman, typed = true, exact = false } = {}) {
+export function grade(input, answers, lang, { known, roman, typed = true, exact = false, free = false } = {}) {
   const solution = answers[0];
   const given = norm(input, lang);
   if (!given) return { ok: false, solution };
@@ -114,6 +121,7 @@ export function grade(input, answers, lang, { known, roman, typed = true, exact 
   if (typed && BARE[lang]) for (const w of wants) if (bare(w.match(BARE[lang])?.at(-1) || '') === bare(given)) return { ok: true, note: 'Mind the article', solution: answers[wants.indexOf(w)] };
   // Word order is loose in these languages, so the right words in another order pass with the usual order shown.
   if (['ru', 'el'].includes(lang) && !exact && given.includes(' ') && wants.some((w) => w.split(' ').sort().join(' ') === given.split(' ').sort().join(' '))) return { ok: true, note: 'Usual order', solution };
+  if (free && PRONOUNS[lang]) for (const w of wants) { const g = withoutPronouns(given, lang); if (g && g === withoutPronouns(w, lang)) return { ok: true, note: 'Also said this way', solution: answers[wants.indexOf(w)] }; }
   if (LOOSE[lang] && roman && /[a-z]/.test(given)) {
     // An answer with a word that has no Roman spelling here cannot be compared this way.
     const typedKey = LOOSE[lang](input), tones = (s) => s.toLowerCase().normalize('NFC').replace(/[^\p{L}]/gu, '');
@@ -125,6 +133,41 @@ export function grade(input, answers, lang, { known, roman, typed = true, exact 
     if (slip) return { ok: true, note: 'Small typo', solution: answers[wants.indexOf(w)] };
   }
   return { ok: false, solution };
+}
+
+// Typed in Roman letters, for a language that has a script of its own. One foreign name in a sentence does not count.
+const inRoman = (s, lang) => !!LOOSE[lang] && /[a-z]/i.test(s) && !/[^\p{Script=Latin}\p{P}\p{N}\p{Z}\p{M}\p{S}\p{Cf}\s]/u.test(s);
+
+/** How close is a freely written sentence? Finds the accepted answer that shares most words, in order.
+ *  Returns { words: [{ t, ok }] as the learner typed them, hit, of }: which words fit, and how many the answer has. */
+export function compare(input, answers, lang, { roman, joined } = {}) {
+  const latin = inRoman(input, lang), split = (s) => (joined && !latin ? [...s.replace(/\s/g, '')] : s.split(/\s+/)).filter((t) => norm(t, lang));
+  const key = (t) => (latin ? LOOSE[lang](t) : fold(norm(t, lang))), mine = split(input), a = mine.map(key);
+  let best = null;
+  for (const ans of answers) {
+    const b = split(latin && roman ? roman(ans) : ans.replace(/\u200b/g, joined ? '' : ' ')).map(key), T = Array.from({ length: a.length + 1 }, () => new Array(b.length + 1).fill(0));
+    for (let i = a.length - 1; i >= 0; i--) for (let j = b.length - 1; j >= 0; j--) T[i][j] = a[i] === b[j] ? T[i + 1][j + 1] + 1 : Math.max(T[i + 1][j], T[i][j + 1]);
+    if (best && T[0][0] <= best.hit) continue;
+    const ok = a.map(() => false); for (let i = 0, j = 0; i < a.length && j < b.length;) if (a[i] === b[j]) { ok[i] = true; i++; j++; } else if (T[i + 1][j] >= T[i][j + 1]) i++; else j++;
+    best = { words: mine.map((t, i) => ({ t, ok: ok[i] })), hit: T[0][0], of: b.length };
+  }
+  return best;
+}
+
+/** A sentence of the learner's own. A program cannot judge its grammar, so this only checks what it can: that the word is used,
+ *  that there is a sentence around it, and which words the course does not know. */
+export function judgeOwn(text, e, course) {
+  const lang = course.lang, latin = inRoman(text, lang), said = norm(text, lang), words = said.split(' ').filter(Boolean), flat = said.replace(/ /g, '');
+  const size = course.joined && !latin ? flat.length : words.length;
+  if (size < (course.joined && !latin ? 4 : 3)) return { ok: false, why: 'Make it a little longer: at least three words.' };
+  const loose = latin ? LOOSE[lang](text).replace(/ /g, '') : '', has = (f) => (latin ? (() => { const r = course.roman(f); return r && !/[^\u0000-\u024f\u1e00-\u1eff]/.test(r) && loose.includes(LOOSE[lang](r).replace(/ /g, '')); })()
+    : (() => { const n = norm(f, lang); return course.joined ? flat.includes(n.replace(/ /g, '')) : n.includes(' ') ? ` ${fold(said)} `.includes(` ${fold(n)} `) : words.some((w) => fold(w) === fold(n)); })());
+  if (!e.forms.some(has)) return { ok: false, why: `Use "${e.word}" or one of its forms in the sentence.` };
+  if (e.models.some((m) => norm(m.t, lang) === said)) return { ok: false, why: 'That is one of our own examples. Change something and make it yours.' };
+  if (latin || course.joined) return { ok: true, unknown: [] };
+  const known = (course.known ??= knows(course)), unknown = [...new Set(tokens(text).filter((t) => !/\d/.test(t) && !(/^\p{Lu}/u.test(t) && lang !== 'de') && !course.lookup(t) && !known(norm(t, lang))))];
+  if (unknown.length > words.length / 2) return { ok: false, why: `Most of these words are not in the ${course.name} course. Check the spelling: ${unknown.slice(0, 4).join(', ')}.` };
+  return { ok: true, unknown };
 }
 
 /* ---------- exercise builders ---------- */
@@ -190,7 +233,23 @@ export function makeBuilder(course, rnd = Math.random) {
     return mono ? [] : [...new Set(it.en[0].split(', ').flatMap((x) => course.byMeaning.get(senses({ en: [x] })[0]) || []))].filter((t) => !it.t.includes(t));
   };
 
+  // Sentences with the same meaning are right answers for each other.
+  const alike = (it) => {
+    if (!course.bySentence) { course.bySentence = new Map(); for (const u of units) for (const x of u.sentences) for (const e of x.en) { const k = norm(e, 'en'); course.bySentence.set(k, [...(course.bySentence.get(k) || []), ...x.t]); } }
+    return [...new Set([...it.t, ...it.en.flatMap((e) => course.bySentence.get(norm(e, 'en')) || [])])];
+  };
+
   const B = {
+    // A whole sentence, written without tiles. The first miss only shows which words fit; word tiles are one tap away.
+    write(it) {
+      return { type: 'type', write: true, item: it.id, title: `Write this in ${course.name}`, prompt: it.en[0], plang: 'en', lang, answers: alike(it), open: true, gloss: it.en[0] };
+    },
+    // A sentence of the learner's own around a word from the lesson.
+    own(it) {
+      const use = units[it.unit].sentences.filter((s) => s.lesson === it.lesson), forms = course.formsOf(it), low = forms.map((f) => norm(f, lang));
+      const with_ = [...use, ...near(it.unit, 6).flatMap((u) => u.sentences)].filter((s) => (course.joined ? forms.some((f) => s.t[0].includes(f)) : tokens(s.t[0]).some((t) => low.includes(norm(t, lang)))));
+      return { type: 'own', item: it.id, title: 'Write your own sentence', word: it.t[0], roman: course.roman(it.t[0]) || undefined, en: it.en[0], forms, lang, models: [...new Set(with_)].slice(0, 2).map((s) => ({ t: s.t[0], en: s.en[0] || '' })) };
+    },
     picture(it) {
       const pics = pick(wordPool(it).filter((x) => x.icon), 3, rnd);
       const extra = pics.length < 3 ? pick(units.slice(0, HAND).flatMap((u) => u.words).filter((x) => x.icon && x.id !== it.id && !pics.includes(x)), 3 - pics.length, rnd) : [];
@@ -218,7 +277,8 @@ export function makeBuilder(course, rnd = Math.random) {
       return { type: 'type', audio: true, item: it.id, title: 'Type what you hear', say: it.t[0], lang, answers: [it.t[0]], gloss: it.en[0] };
     },
     type(it) {
-      return { type: 'type', item: it.id, title: `Write this in ${course.name}`, prompt: it.en[0], plang: 'en', lang, answers: it.kind === 'word' && it.more ? [...it.t, ...twins(it)] : it.t, open: it.more };
+      if (it.kind === 'sentence') return B.write(it);
+      return { type: 'type', item: it.id, title: `Write this in ${course.name}`, prompt: it.en[0], plang: 'en', lang, answers: it.more ? [...it.t, ...twins(it)] : it.t, open: it.more };
     },
     typeEnglish(it) {
       return { type: 'type', item: it.id, title: 'Write this in English', prompt: it.t[0], plang: lang, say: it.t[0], lang: 'en', answers: it.en, open: it.more };
@@ -264,11 +324,29 @@ export function makeBuilder(course, rnd = Math.random) {
       const e = B.cloze(it); return { ...e, answers: [...e.answers, ...it.t.slice(1)] };
     },
     typeEnglish: (it) => B.toTarget(it),
+    write: (it) => B.cloze(it),
   });
   return B;
 }
 
+/** The same sentence with word tiles, for a learner who would rather build it. */
+export const asTiles = (course, e, rnd = Math.random) => ({ ...makeBuilder(course, rnd).toTarget(course.items.get(e.item)), n: e.n });
+
 /* ---------- lesson plans ---------- */
+/** The eight sentences a lesson plays: its own first, then some from the lessons just before it, as review. */
+export function lessonSentences(course, unit, lesson, { again = false, rnd = Math.random } = {}) {
+  const U = course.units[unit]; let own = U.sentences.filter((x) => x.lesson === lesson);
+  if (!U.more) return own;
+  const n = SIZE.plays; if (own.length > n) own = again ? [...own.slice(n), ...shuffle(own.slice(0, n), rnd)].slice(0, n) : own.slice(0, n);
+  if (own.length === n) return own;
+  const had = new Set(own.map((x) => x.id)), out = [...own], put = (list) => { for (const x of shuffle(list, rnd)) if (out.length < n && !had.has(x.id)) { had.add(x.id); out.push(x); } };
+  put(U.sentences.filter((x) => x.lesson < lesson));
+  for (let u = unit - 1; u >= 0 && out.length < n; u--) put(course.units[u].sentences);
+  const size = (x) => tokens(x.t[0]).length; return out.sort((a, b) => size(a) - size(b));
+}
+/** Sentences for a test on a whole unit, filled up from the unit before when it has only a few. */
+const unitSentences = (course, unit, rnd) => { const out = shuffle(course.units[unit].sentences, rnd); for (let u = unit - 1; u >= 0 && out.length < 20; u--) out.push(...shuffle(course.units[u].sentences, rnd)); return out; };
+
 /** Words that can stand side by side in a matching game: no two share a meaning or a spelling. */
 export const uniqueWords = (list) => {
   const seen = new Set();
@@ -287,10 +365,12 @@ export function checkpoints(course) {
 const PER_POINT = 3; // questions at each point; two right answers pass it
 
 /**
- * mode: lesson | mastery | terminus | grammar | practice | listening | mistakes | skip | placement
+ * mode: lesson | mastery | terminus | grammar | practice | listening | writing | mistakes | skip | placement
+ * again: the lesson was finished before, so spare sentences come first
  * abilities: { listen, speak }
  */
-export function buildLesson(course, { mode, unit = 0, lesson = 0, ids = [], abilities = {}, rnd = Math.random }) {
+export function buildLesson(course, { mode, unit = 0, lesson = 0, group = 0, ids = [], abilities = {}, again = false, rnd = Math.random }) {
+  if (mode === 'letters') return letterLesson(course, group, rnd, shuffle);
   const B = makeBuilder(course, rnd);
   const U = course.units[unit];
   const { listen, speak } = abilities;
@@ -301,9 +381,10 @@ export function buildLesson(course, { mode, unit = 0, lesson = 0, ids = [], abil
   let ex;
 
   if (mode === 'lesson' || mode === 'mastery') {
-    const w = U.words.filter((x) => x.lesson === lesson), s = U.sentences.filter((x) => x.lesson === lesson);
+    const w = U.words.filter((x) => x.lesson === lesson), s = lessonSentences(course, unit, lesson, { again: again || mode === 'mastery', rnd });
+    const size = (x) => tokens(x.t[0]).length;
     if (mode === 'mastery') {
-      ex = U.more ? shuffle([...w.map(B.type), ...s.map((x, i) => (i % 2 ? B.cloze(x) : listen ? B.dictate(x) : B.toTarget(x)))], rnd)
+      ex = U.more ? shuffle([...w.map(B.type), ...s.map((x, i) => [B.write, B.cloze, listen ? B.dictate : B.toTarget, B.cloze][i % 4](x))], rnd)
         : shuffle([...w.map(B.type), ...s.map(B.type), ...s.map((x) => (listen ? B.dictate(x) : B.typeEnglish(x))), speak ? B.speak(s[0]) : B.typeEnglish(s[0])], rnd);
     } else {
       const seen = course.units.slice(U.more ? Math.max(0, unit - 4) : 0, unit + 1).flatMap((u) => u.words).filter((x) => x.unit < unit || x.lesson < lesson);
@@ -316,19 +397,24 @@ export function buildLesson(course, { mode, unit = 0, lesson = 0, ids = [], abil
         B.toTarget(s[0]), B.type(w[1]), speak ? B.speak(s[1]) : hear(s[2]), unit ? B.type(s[2]) : B.toTarget(s[2]),
       ];
       // Four words and eight sentences, each sentence once. From B1 on there is more to write and less to recognise.
-      else if (U.level[0] === 'A') ex = [
-        fresh(w[0]), fresh(w[1]), B.toEnglish(s[0]), fresh(w[2]), fresh(w[3]), match, B.gap(s[1]), B.toTarget(s[2]),
-        B.recall(w[lesson % 4]), hear(s[3]), B.toEnglish(s[4]), B.type(w[(lesson + 1) % 4]), B.gap(s[5]), B.cloze(s[6]), last(s[7]),
-      ];
-      else ex = [
-        fresh(w[0]), fresh(w[1]), fresh(w[2]), fresh(w[3]), B.toEnglish(s[0]), match, B.cloze(s[1]), B.toTarget(s[2]), hear(s[3]),
-        B.type(w[lesson % 4]), B.cloze(s[4]), B.toTarget(s[5]), B.recall(w[(lesson + 1) % 4]), listen && short(s[6]) ? B.dictate(s[6]) : B.gap(s[6]), last(s[7]),
-      ];
+      // One or two sentences are written out in full. They are the shortest of the lesson, and come late, when its words are familiar.
+      else {
+        const easy = U.level[0] === 'A', write = new Set([...s.slice(1)].sort((a, b) => size(a) - size(b)).slice(0, easy ? 1 : 2)), r = s.filter((x) => !write.has(x)), [w1, w2] = [...write];
+        const own = lesson % 5 === 4 ? [B.own([...w].sort((a, b) => tokens(a.t[0]).length - tokens(b.t[0]).length)[0])] : [];
+        if (easy) ex = [
+          fresh(w[0]), fresh(w[1]), B.toEnglish(r[0]), fresh(w[2]), fresh(w[3]), match, B.gap(r[1]), B.toTarget(r[2]),
+          B.recall(w[lesson % 4]), hear(r[3]), B.toEnglish(r[4]), B.type(w[(lesson + 1) % 4]), B.cloze(r[5]), B.write(w1), last(r[6]), ...own,
+        ];
+        else ex = [
+          fresh(w[0]), fresh(w[1]), fresh(w[2]), fresh(w[3]), B.toEnglish(r[0]), match, B.cloze(r[1]), B.toTarget(r[2]), hear(r[3]),
+          B.type(w[lesson % 4]), B.write(w1), B.recall(w[(lesson + 1) % 4]), listen && short(r[4]) ? B.dictate(r[4]) : B.gap(r[4]), B.write(w2), last(r[5]), ...own,
+        ];
+      }
     }
   } else if (mode === 'terminus' || mode === 'skip') {
-    const s = shuffle(U.sentences, rnd), w = shuffle(U.words, rnd), write = U.more ? B.cloze : B.type;
+    const s = unitSentences(course, unit, rnd), w = shuffle(U.words, rnd), write = B.type, s8 = U.more ? B.cloze : B.type;
     ex = [B.match(uniqueWords(w).slice(0, 5)), B.toEnglish(s[0]), B.toTarget(s[1]), hear(s[2]), B.type(w[0]), B.gap(s[3]), B.toTarget(s[4]),
-      B.recall(w[1]), write(s[5]), hear(s[6]), B.toEnglish(s[7]), B.type(w[2]), write(s[8])];
+      B.recall(w[1]), write(s[5]), hear(s[6]), B.toEnglish(s[7]), B.type(w[2]), s8(s[8])];
   } else if (mode === 'grammar') {
     const g = U.grammar, like = (x, i) => ({ id: undefined, kind: 'sentence', unit, more: true, t: [x.t], en: [x.en.replace(/\s*\([^)]*\)/g, '')], i });
     ex = [{ type: 'note', title: g.title, text: g.text, examples: g.examples, lang: course.lang },
@@ -337,16 +423,20 @@ export function buildLesson(course, { mode, unit = 0, lesson = 0, ids = [], abil
           options: shuffle(x.a.map((t, i) => ({ t, ok: !i, roman: course.roman(t) || undefined })), rnd) }))], rnd)];
   } else if (mode === 'placement') {
     ex = checkpoints(course).flatMap((u) => {
-      const s = pick(course.units[u].sentences.filter((x) => x.en.length && short(x)), 2, rnd), w = pick(course.units[u].words, 1, rnd);
+      const s = pick(unitSentences(course, u, rnd).filter((x) => x.en.length && short(x)), 2, rnd), w = pick(course.units[u].words, 1, rnd);
       return [B.recall(w[0]), B.toEnglish(s[0]), B.toTarget(s[1])].slice(0, PER_POINT).map((e) => ({ ...e, unit: u }));
     });
   } else {
     // Words of the long units are also practised inside a sentence of the lesson that taught them.
-    const inUse = (it) => pick(course.units[it.unit].sentences.filter((x) => x.lesson === it.lesson), 1, rnd)[0];
+    const inUse = (it) => pick(it.more ? lessonSentences(course, it.unit, it.lesson, { again: true, rnd }) : course.units[it.unit].sentences.filter((x) => x.lesson === it.lesson), 1, rnd)[0];
     const its = ids.map((i) => course.items.get(i)).filter(Boolean);
     if (mode === 'listening') ex = its.map((it, i) => (it.kind === 'word' && it.more && i % 3 ? inUse(it) : it)).map((it, i) => (it.kind === 'sentence' && i % 2 ? B.listen(it) : B.dictate(it)));
-    else {
-      const forWord = [B.recall, B.type, B.meaning], forSent = [B.toTarget, B.toEnglish, B.gap, (x) => (x.more ? B.cloze(x) : B.type(x)), ...(listen ? [B.listen] : [])];
+    else if (mode === 'writing') { // whole sentences around words that were met, and two of the learner's own
+      const words = its.filter((x) => x.kind === 'word'), used = new Set(), out = [];
+      for (const it of words) { const x = inUse(it); if (x && !used.has(x.id) && out.length < 6) { used.add(x.id); out.push(B.write(x)); } }
+      ex = [...out, ...shuffle(words, rnd).filter((x) => tokens(x.t[0]).length < 3).slice(0, 2).map(B.own)];
+    } else {
+      const forWord = [B.recall, B.type, B.meaning], forSent = [B.toTarget, B.toEnglish, B.gap, (x) => (rnd() < 0.5 ? B.cloze(x) : B.type(x)), ...(listen ? [B.listen] : [])];
       ex = its.map((it, i) => {
         if (it.kind === 'word' && it.more && mode === 'practice' && i % 4 === 3) { const s = inUse(it); return { ...forSent[Math.floor(rnd() * forSent.length)](s), item: it.id }; }
         return (it.kind === 'word' ? forWord : forSent)[i % (it.kind === 'word' ? 3 : forSent.length)](it);

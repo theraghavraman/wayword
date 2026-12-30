@@ -1,0 +1,8 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- The snail's suitcase, in one colour as notification icons must be. -->
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="24dp" android:height="24dp" android:viewportWidth="24" android:viewportHeight="24">
+    <path android:fillColor="#FFFFFFFF"
+        android:pathData="M9,3h6a2,2 0 0 1 2,2v2h2a2,2 0 0 1 2,2v9a2,2 0 0 1 -2,2H5a2,2 0 0 1 -2,-2V9a2,2 0 0 1 2,-2h2V5a2,2 0 0 1 2,-2zM9,5v2h6V5zM7,9v9h2V9zM15,9v9h2V9z"
+        android:fillType="evenOdd" />
+</vector>

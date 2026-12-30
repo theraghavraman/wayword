@@ -2,6 +2,7 @@
 // Units 0 to 5 are written by hand (content.js and lang/). The rest, up to B2, come from data/<lang>.js (words and sentences,
 // see tools/) with a grammar path and longer readings from more/<lang>.js. A course is loaded once, before its first screen.
 import { LANGS, UNITS, STORIES, GLOSS, NOTES } from './content.js';
+import { SCRIPTS, parseScript } from './scripts.js';
 
 const rows = (s) => s.trim().split('\n').map((r) => r.split(' | ').map((c) => c.trim()));
 const alts = (s) => s.split('~').map((x) => x.trim());
@@ -37,8 +38,11 @@ function parseGloss(lang, text) {
 
 export const LEVELS = ['A1', 'A2', 'B1', 'B2'];
 const TONES = ['rasp', 'teal', 'cobalt', 'orange', 'plum', 'olive'], SCENES = ['station', 'cafe', 'town', 'home', 'market', 'beach'];
-// Sizes of one unit in data/<lang>.js: a lesson has four new words and eight sentences.
-export const SIZE = { words: 40, sentences: 80, lessons: 10 };
+// Sizes of one unit in data/<lang>.js: a lesson has four new words and plays eight sentences. It may own fewer (the engine then
+// adds some from earlier lessons, as review) or more (the spare ones come up when it is played again).
+export const SIZE = { words: 40, plays: 8, lessons: 10 };
+// Raised when words or sentences move to another place, so that saved progress can follow (see moved, and moveProgress in progress.js).
+export const EDITION = 2;
 
 const cache = {};
 /** The course that is loaded, or undefined. */
@@ -111,18 +115,20 @@ function build(lang, data, more, READINGS) {
   const said = new Map(); // how a taught word sounds, in Roman letters
   let at = 3;
   for (let k = 0; k < count; k++) {
-    const ui = first + k, [level, title] = lines[at++].slice(1).split('|');
-    const row = (kind, i, per) => {
+    const ui = first + k, [level, title, own_] = lines[at++].slice(1).split('|'), sizes = own_ ? own_.split(',').map(Number) : Array(SIZE.lessons).fill(SIZE.plays);
+    const row = (kind, i, lesson) => {
       const c = lines[at++].split('|'), word = kind === 'word';
-      const it = { id: `${kind[0]}${ui}-${i}`, kind, unit: ui, lesson: Math.floor(i / per), more: true, en: word ? [c[2], ...(c[3] ? c[3].split('~') : [])] : c[1] ? c[1].split('~') : [], t: [L.joined && !word ? own(c[0]) : c[0]] };
+      const it = { id: `${kind[0]}${ui}-${i}`, kind, unit: ui, lesson, more: true, en: word ? [c[2], ...(c[3] ? c[3].split('~') : [])] : c[1] ? c[1].split('~') : [], t: [L.joined && !word ? own(c[0]) : c[0]] };
       if (word && c[1]) said.set(c[0], c[1]);
       items.set(it.id, it);
       return it;
     };
-    const words = Array.from({ length: SIZE.words }, (_, i) => row('word', i, SIZE.words / SIZE.lessons));
-    const sentences = Array.from({ length: SIZE.sentences }, (_, i) => row('sentence', i, SIZE.sentences / SIZE.lessons));
+    const words = Array.from({ length: SIZE.words }, (_, i) => row('word', i, Math.floor((i * SIZE.lessons) / SIZE.words)));
+    let nth = 0; const sentences = sizes.flatMap((n, l) => Array.from({ length: n }, () => row('sentence', nth++, l)));
     units.push({ id: ui, level, title, more: true, scene: SCENES[(k * 5 + 1) % 6], color: TONES[ui % 6], words, sentences, story: null, grammar: null, notes: [] });
   }
+  // Words that changed places since the first edition, old id to new id.
+  const moved = new Map(lines[at]?.[0] === '@' ? lines[at++].slice(1).split(' ').map((x) => x.split('>')) : []);
   const hintLines = lines.slice(at);
 
   // Grammar topics and readings are spread evenly over the units of their level.
@@ -169,10 +175,21 @@ function build(lang, data, more, READINGS) {
   };
   const isName = (tok) => NAMES.has(tok.toLowerCase()) || /a name\)?$/.test(lookup(tok)?.en || '');
   const roman = (s) => (L.roman ? said.get(s) || tokens(s).map((t, i) => { const r = lookup(t)?.roman?.split(', '); return r ? r[i ? r.length - 1 : 0] : spell(digits(t), lang); }).join(' ') : ''); // "main, mein": the first reading opens a sentence, the last one is for the middle
+  // The written forms of each dictionary word: the hint of "quiero" ends in "(querer)".
+  let family = null;
+  const formsOf = (it) => {
+    if (!family) {
+      family = new Map();
+      for (const [k, h] of [...(hints || loadHints()), ...gloss]) { const base = h.en?.match(/\(([^()]+)\)$/)?.[1].toLowerCase(); if (base) family.set(base, [...(family.get(base) || []), k]); }
+    }
+    return [...new Set(it.t.flatMap((t) => { const bare = (ARTICLE[lang] ? t.replace(ARTICLE[lang], '') : t).toLowerCase(); return [bare, ...(family.get(bare) || [])]; }))];
+  };
+  // The letters of the script, taught on a line of their own (see scripts.js).
+  const abc = SCRIPTS[lang] ? parseScript(SCRIPTS[lang], units, roman) : null;
   // Every written form the course knows. Used to tell a typing slip from a different word.
   const forms = () => [...new Set([...gloss.keys(), ...(hints || loadHints()).keys()])];
 
-  return { ...L, pack: undefined, lang, sep: L.joined ? JOIN : ' ', units, items, gloss, lookup, isName, caps, forms, roman, stops: units.flatMap((u) => u.stops), byStop: new Map(units.flatMap((u) => u.stops.map((s) => [s.id, s]))) };
+  return { ...L, pack: undefined, lang, sep: L.joined ? JOIN : ' ', units, items, gloss, lookup, isName, caps, forms, formsOf, moved, abc, roman, stops: units.flatMap((u) => u.stops), byStop: new Map([...(abc?.stops || []), ...units.flatMap((u) => u.stops)].map((s) => [s.id, s])) };
 }
 
 // "# level | title", an explanation, "- example | English" and "? sentence with ___ | right | wrong | wrong".

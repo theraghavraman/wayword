@@ -1,7 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import * as P from '../js/progress.js';
-import { loadCourse } from '../js/course.js';
+import { loadCourse, EDITION } from '../js/course.js';
 
 const es = await loadCourse('es');
 
@@ -18,13 +18,13 @@ test('streak grows daily, uses a rest pass, then resets', () => {
   P.tick(s, at(20)); assert.equal(s.streak.n, 0); assert.equal(s.streak.best, 3);
 });
 test('tickets drain, refill over time and never pass the cap', () => {
-  const s = fresh();
+  const s = fresh(); assert.equal(s.relaxed, true, 'new learners are never locked out'); s.relaxed = false;
   for (let i = 0; i < 9; i++) P.loseTicket(s, at(14));
   assert.equal(s.tickets.n, 0);
   P.tick(s, at(14) + P.TICKET_MS * 2 + 5); assert.equal(s.tickets.n, 2);
   assert.ok(P.nextTicketIn(s, at(14) + P.TICKET_MS * 2 + 5) <= P.TICKET_MS);
   P.tick(s, at(20)); assert.equal(s.tickets.n, 5);
-  s.relaxed = true; P.loseTicket(s, at(20)); assert.equal(s.tickets.n, 5);
+  s.relaxed = false; P.loseTicket(s, at(20)); assert.equal(s.tickets.n, 4); s.tickets.n = 5; s.relaxed = true; P.loseTicket(s, at(20)); assert.equal(s.tickets.n, 5);
 });
 test('spaced repetition stretches on success and shrinks on failure', () => {
   const c = P.newCourse();
@@ -46,12 +46,38 @@ test('quests pay once, league moves up, stickers are awarded once', () => {
   for (let i = 0; i < 3; i++) { paid += P.claimQuest(s, i); assert.equal(P.claimQuest(s, i), 0); }
   assert.equal(P.dailyQuests(s.quests.day).length, 3); assert.equal(s.stamps, before + paid); assert.ok(paid > 0);
   assert.equal(s.stickers.filter((x) => x === 'first').length, 1);
-  s.league.km = 9999; P.tick(s, at(21)); assert.equal(s.league.tier, 1); assert.equal(s.league.result.place, 1); assert.equal(s.league.km, 0);
+  s.league.km = 9999; P.tick(s, at(21)); assert.equal(s.league.tier, 1); assert.deepEqual(s.league.result, { km: 9999, from: 0, to: 1 }); assert.equal(s.league.km, 0);
+  s.league.km = 1; P.tick(s, at(28)); assert.equal(s.league.tier, 0, 'a week with almost nothing moves down');
 });
-test('standings have 15 rows and only rise through the week', () => {
-  const s = fresh(), a = P.standings(s, at(15)), b = P.standings(s, at(19));
-  assert.equal(a.length, 15);
-  for (const r of a) assert.ok(b.find((x) => x.name === r.name).km >= r.km);
+test('the board holds only the learner, their own weeks and real friends', () => {
+  const s = fresh(); run(s, at(14)); assert.deepEqual(P.standings(s, at(15)).map((r) => r.name), ['You']);
+  P.tick(s, at(22)); run(s, at(22)); const rows = P.standings(s, at(22));
+  assert.deepEqual(rows.map((r) => r.name).sort(), ['You', 'You, last week']); assert.ok(rows.find((r) => r.past).km > 0);
+});
+test('friend cards survive a chat message, update, and refuse nonsense', () => {
+  const a = fresh(), b = fresh(); a.name = 'माया 😀'; run(a, at(14));
+  const text = `Learn with me! My travel card: ${P.friendCard(a, at(14))}\nsent from my phone`;
+  assert.equal(P.addFriend(b, text).name, 'माया 😀'); assert.equal(b.friends[0].km, a.league.km); assert.equal(P.addFriend(a, text), 'self');
+  const old = P.friendCard(a, at(14)); run(a, at(15)); P.addFriend(b, P.friendCard(a, at(15))); assert.equal(b.friends.length, 1); assert.equal(P.addFriend(b, old), 'old');
+  assert.equal(P.standings(b, at(15)).find((r) => r.id === a.id).km, a.league.km); assert.equal(P.standings(b, at(23)).find((r) => r.id === a.id).km, 0, 'last week does not count now');
+  for (const bad of ['', 'hello', 'WAYWORD-abc', `WAYWORD-${btoa('[1,"x"]')}`, `WAYWORD-${btoa('[1,"abcdef","n","2026-12-14",-5,0,"2026-12-14"]')}`]) assert.equal(P.addFriend(b, bad), 'none', bad);
+  assert.equal(P.migrate(JSON.parse(JSON.stringify(P.packed(b)))).friends.length, 1);
+});
+test('two devices are joined without losing anything', () => {
+  const a = fresh(), b = P.migrate(JSON.parse(JSON.stringify(P.packed(a)))); a.rev = 5; b.rev = 9;
+  const ca = P.courseOf(a), cb = P.courseOf(b); run(a, at(14), { stop: '0-L0' }); run(b, at(15), { stop: '0-L1' });
+  P.record(ca, 'w0-0', true, at(14)); P.record(ca, 'w0-0', true, at(15)); P.record(cb, 'w0-0', true, at(14)); P.record(cb, 'w0-1', false, at(14)); ca.own.push({ w: 'w0-0', t: 'Hola a todos.', at: 1 });
+  b.courses.fr = P.newCourse(EDITION); a.stickers.push('gold');
+  const m = P.merge(a, b), c = m.courses.es;
+  assert.deepEqual(Object.keys(c.done).sort(), ['0-L0', '0-L1']); assert.equal(c.items['w0-0'].seen, 2); assert.ok(c.items['w0-1'] && m.courses.fr && m.stickers.includes('gold')); assert.equal(c.own.length, 1);
+  assert.ok(m.days[P.dayKey(at(14))] && m.days[P.dayKey(at(15))]); assert.equal(m.km, a.km + b.km); assert.equal(m.rev, 9);
+  const again = P.merge(m, a); assert.deepEqual(again.courses, m.courses, 'joining twice changes nothing'); assert.equal(again.km, m.km);
+});
+test('progress from the old order of the course follows its words', () => {
+  const [from, to] = [...es.moved][0], c = P.newCourse(); P.record(c, from, true, at(14)); P.record(c, 'w0-1', true, at(14)); P.record(c, 's0-1', false, at(14)); P.miss(c, 's90-3'); P.miss(c, from); c.done['6-L0'] = 1;
+  assert.equal(P.moveProgress(c, es, EDITION), true); assert.ok(c.items[to] && c.items['w0-1'] && c.items['s0-1']); assert.deepEqual(c.mistakes, [to, 's0-1']); assert.equal(c.done['6-L0'], 1);
+  assert.equal(P.moveProgress(c, es, EDITION), false); assert.equal(new Set(es.moved.values()).size, es.moved.size);
+  for (const [a, b] of es.moved) assert.ok(es.items.get(a)?.kind === 'word' && es.items.get(b)?.kind === 'word');
 });
 test('kiosk checks the price and limits', () => {
   const s = fresh(); s.stamps = 10; assert.equal(P.buy(s, 'boost', at(14)), false);

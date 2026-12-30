@@ -10,22 +10,22 @@ def hasKey = new File(signingDir, "release.p12").exists()
 def webAssets = layout.buildDirectory.dir("generated/webassets")
 def copyWeb = tasks.register("copyWeb", Sync) {
     from(rootProject.file("..")) {
-        include "index.html", "css/**", "js/**", "icons/icon.svg", "icons/icon-180.png"
+        include "index.html", "privacy.html", "css/**", "js/**", "icons/icon.svg", "icons/icon-180.png"
     }
     into webAssets.map { it.dir("web") }
 }
 
 android {
     namespace 'com.theraghavraman.wayword'
-    compileSdk 35
+    compileSdk 36
 
     defaultConfig {
         applicationId 'com.theraghavraman.wayword'
         minSdk 26
-        targetSdk 35
+        targetSdk 36
         // Raise both for every APK you hand out: Android refuses to install a lower versionCode over a higher one.
-        versionCode 5
-        versionName "1.2.2"
+        versionCode 6
+        versionName "1.3.0"
     }
 
     sourceSets.main.assets.srcDir webAssets
@@ -48,6 +48,12 @@ android {
             minifyEnabled false
             if (hasKey) signingConfig signingConfigs.release
         }
+    }
+
+    // One bundle for everyone: the courses are the app, so there is nothing to leave out per language or screen.
+    bundle {
+        language { enableSplit = false }
+        density { enableSplit = false }
     }
 
     compileOptions {

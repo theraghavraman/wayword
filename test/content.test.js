@@ -2,6 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { LANGS, UNITS, STORIES } from '../js/content.js';
 import { loadCourse, LEVELS, SIZE, tokens } from '../js/course.js';
+import { buildLesson, grade, rngFrom } from '../js/engine.js';
 
 const C = {}; for (const l of Object.keys(LANGS)) C[l] = await loadCourse(l);
 const hand = (c) => c.units.filter((u) => !u.more), items = (us) => us.flatMap((u) => [...u.words, ...u.sentences]);
@@ -72,8 +73,8 @@ for (const lang of Object.keys(LANGS)) test(`${lang}: runs from A1 to B2 with fu
   for (const lv of LEVELS.slice(1)) assert.ok(long.some((u) => u.level === lv && u.story) && long.some((u) => u.level === lv && u.grammar), lv);
   const ids = new Set(), said = new Set();
   for (const u of long) {
-    assert.equal(u.words.length, SIZE.words); assert.equal(u.sentences.length, SIZE.sentences); assert.ok(u.title);
-    for (let l = 0; l < SIZE.lessons; l++) { assert.equal(u.words.filter((w) => w.lesson === l).length, 4); assert.equal(u.sentences.filter((w) => w.lesson === l).length, 8); }
+    assert.equal(u.words.length, SIZE.words); assert.ok(u.sentences.length >= 2 * SIZE.lessons); assert.ok(u.title);
+    for (let l = 0; l < SIZE.lessons; l++) { assert.equal(u.words.filter((w) => w.lesson === l).length, 4); const n = u.sentences.filter((w) => w.lesson === l).length; assert.ok(n >= 2 && n <= 12, `${u.id} ${l} ${n}`); }
     for (const s of u.stops) { assert.ok(s.title && !ids.has(s.id), s.id); ids.add(s.id); }
     for (const w of u.words) { assert.ok(w.t[0].trim() && w.en[0].trim(), w.id); assert.ok(!said.has(w.t[0]), `${w.t[0]} is taught twice`); said.add(w.t[0]); if (OWN[lang]) assert.match(w.t[0], OWN[lang]); }
     for (const s of u.sentences) { assert.ok(tokens(s.t[0]).length > 1, s.t[0]); if (OWN[lang]) assert.match(s.t[0], OWN[lang]); if (!c.mono) assert.ok(s.en.length && s.en.every(Boolean), s.id); }
@@ -90,8 +91,34 @@ test('almost every word of the long sentences has a hint, and a pronunciation wh
     assert.ok(hint / n > (lang === 'en' ? 0.97 : 0.985), `${lang} hints ${(100 * hint / n).toFixed(1)}%`); assert.ok(sound / n > 0.99, `${lang} pronunciation ${(100 * sound / n).toFixed(1)}%`);
   }
 });
-test('the size that was promised: a lakh of words and two lakh sentences', () => {
+test('the size of the courses: a lakh of words, and only sentences worth learning', () => {
   const n = (k) => Object.values(C).reduce((s, c) => s + c.units.reduce((x, u) => x + u[k].length, 0), 0);
   console.log(`${n('words')} words, ${n('sentences')} sentences`);
-  assert.ok(n('words') >= 100000, `${n('words')} words`); assert.ok(n('sentences') >= 200000, `${n('sentences')} sentences`);
+  assert.ok(n('words') >= 100000, `${n('words')} words`); assert.ok(n('sentences') >= 185000, `${n('sentences')} sentences`);
+});
+test('sentences get longer from level to level, in every language', () => {
+  for (const [lang, c] of Object.entries(C)) {
+    const avg = LEVELS.map((lv) => { const s = c.units.filter((u) => u.more && u.level === lv).flatMap((u) => Array.from({ length: SIZE.lessons }, (_, l) => u.sentences.filter((x) => x.lesson === l).slice(0, 7)).flat()); return s.reduce((n, x) => n + tokens(x.t[0]).length, 0) / s.length; });
+    assert.ok(avg[0] < avg[1] && avg[1] <= avg[2] + 0.1 && avg[2] < avg[3], `${lang} ${avg.map((x) => x.toFixed(1))}`);
+  }
+});
+test('no voice commands, no abuse', () => {
+  const found = [];
+  const order = /^(please )?(set|delete|remove|play|cancel|add|open|check) (an?|the|my|all|some) (alarm|reminder|event|playlist|music|calendar|meeting|inbox|e-?mails?)/i, bad = /\b(rape[ds]?|raping|fuck\w*|bitch\w*|whores?|screwed her|slept with (my|his|her) (teacher|boss|wife))\b/i;
+  for (const [lang, c] of Object.entries(C)) for (const x of c.items.values()) if (x.kind === 'sentence') { const text = [...x.en, lang === 'en' ? x.t[0] : ''].join(' '); if (bad.test(text) || (['hi', 'ur', 'fa', 'el'].includes(lang) && order.test(text))) found.push(`${lang} ${x.id} ${text}`); }
+  assert.deepEqual(found, []);
+});
+test('each script has a letters line whose lessons can be solved, and that teaches every letter of the first words', () => {
+  const letters = Object.entries(LANGS).filter(([, l]) => l.letters).map(([l]) => l); assert.equal(letters.length, 8);
+  for (const l of letters) {
+    const c = C[l], { groups, stops } = c.abc; assert.equal(stops.length, groups.length); assert.ok(stops.every((s) => c.byStop.get(s.id) === s) && !c.stops.some((s) => s.type === 'letters'));
+    for (const g of groups) { assert.ok(g.letters.length >= 2 && g.letters.length <= 7 && g.letters.every((x) => x.show && x.sound), g.title);
+      for (let i = 0; i < 6; i++) for (const e of buildLesson(c, { mode: 'letters', group: g.i, rnd: rngFrom(`${l}${g.i}${i}`) })) {
+        if (e.type === 'choose') { assert.equal(e.options.length, 4); assert.equal(e.options.filter((o) => o.ok).length, 1); assert.equal(new Set(e.options.map((o) => o.t)).size, 4, `${l} ${e.title}`); }
+        if (e.type === 'build') { assert.ok(e.glue); const left = [...e.tiles]; let w = e.answers[0]; while (w) { const k = left.indexOf([...left].sort((a, b) => b.length - a.length).find((t) => w.startsWith(t))); assert.ok(k >= 0, e.answers[0]); w = w.slice(left[k].length); left.splice(k, 1); } assert.ok(grade(e.answers[0], e.answers, l, {}).ok); }
+      } }
+    if (l === 'zh') continue;
+    const taught = new Set(groups.flatMap((g) => g.letters).flatMap((x) => [...`${x.show}${x.key}`.toLowerCase().normalize('NFD')]));
+    const missing = new Set(items(hand(c)).filter((x) => x.kind === 'word').flatMap((w) => [...w.t[0].toLowerCase().normalize('NFD')]).filter((ch) => /\p{L}|\p{M}/u.test(ch) && !taught.has(ch))); assert.deepEqual([...missing], [], l);
+  }
 });

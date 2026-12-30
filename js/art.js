@@ -2,6 +2,7 @@
 
 /* ---------- interface icons: 24px, stroked ---------- */
 const I = {
+  letters: '<path d="M4 19 9 5l5 14M6 14h6"/><path d="M20 19v-8M20 13.500a2.800 2.800 0 1 0 0 3"/>', pen: '<path d="m4 20 1-5L16 4l4 4L9 19z"/><path d="m14 6 4 4"/>', bell: '<path d="M6 16V11a6 6 0 0 1 12 0v5l2 2H4z"/><path d="M10 21h4"/>', friends: '<circle cx="9" cy="8" r="3.500"/><path d="M2.500 20a6.500 6.500 0 0 1 13 0"/><path d="M16 4.800a3.500 3.500 0 0 1 0 6.400M18 14.500a6.500 6.500 0 0 1 3.500 5.500"/>',
   map: '<path d="M5 20V9a4 4 0 0 1 4-4h2a4 4 0 0 1 4 4v6a4 4 0 0 0 4 4"/><circle cx="5" cy="20" r="2"/><circle cx="19" cy="19" r="2"/><circle cx="10" cy="5" r="2"/>',
   practice: '<path d="M4 12a8 8 0 0 1 13.7-5.6L20 9"/><path d="M20 4v5h-5"/><path d="M20 12a8 8 0 0 1-13.7 5.6L4 15"/><path d="M4 20v-5h5"/>',
   words: '<path d="M4 5h7a2 2 0 0 1 2 2v13a3 3 0 0 0-3-2H4z"/><path d="M20 5h-5a2 2 0 0 0-2 2v13a3 3 0 0 1 3-2h4z"/>',

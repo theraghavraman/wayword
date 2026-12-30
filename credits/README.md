@@ -13,10 +13,12 @@ The files in `js/data/` were made from these collections. The makers have not ch
 
 Words and sentences were chosen by a program, sorted into levels, units and lessons, and matched with each other. Meanings were shortened, some were corrected by hand, punctuation was tidied, and Chinese text was split into words and written in simplified characters. The definitions in the English course are shortened from Simple English Wiktionary or were written for Wayword.
 
+In a second pass (`tools/refine.py`) unsuitable and mismatched sentences were removed, meanings that no source supports were cut, and the sentences were put in a new order by difficulty.
+
 ## Licence of the result
 
 The lists in `js/data/` may be used and shared under [CC BY-SA 4.0](https://creativecommons.org/licenses/by-sa/4.0/), with credit to the sources above.
 
 ## Finding a sentence
 
-`<language>.txt` lists where each sentence comes from, in the order of the course (80 per unit). A number above 0 is a Tatoeba sentence: number 1234 is at https://tatoeba.org/sentences/show/1234, with its author and history. A negative number is a MASSIVE phrase. 0 is an example from Wiktionary.
+`<language>.txt` lists where each sentence comes from, in the order of the course (the sizes of the lessons stand in the unit lines of `js/data/`). A number above 0 is a Tatoeba sentence: number 1234 is at https://tatoeba.org/sentences/show/1234, with its author and history. A negative number is a MASSIVE phrase. 0 is an example from Wiktionary.

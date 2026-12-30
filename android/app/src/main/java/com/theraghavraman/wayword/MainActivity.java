@@ -33,6 +33,7 @@ import android.webkit.WebView;
 import android.webkit.WebViewClient;
 import android.widget.FrameLayout;
 import android.widget.Toast;
+import android.window.OnBackInvokedDispatcher;
 
 import org.json.JSONArray;
 import org.json.JSONException;
@@ -45,6 +46,8 @@ import java.util.Collections;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.Executors;
 
 /** Shows the bundled web app and gives it speech, the microphone, the Back button and matching system bars. */
 public class MainActivity extends Activity {
@@ -53,6 +56,8 @@ public class MainActivity extends Activity {
     private static final String HOST = "appassets.androidplatform.net";
     private static final String START_URL = "https://" + HOST + "/index.html";
     private static final int REQ_MIC = 1;
+    private static final int REQ_NOTIFY = 2;
+    private static final int REQ_FILE = 3;
     private static final int OLDEST_WEBVIEW = 111;
 
     private final Bars bars = new Bars();
@@ -66,6 +71,9 @@ public class MainActivity extends Activity {
     private String micLanguage;
     private boolean micOnline;
     private int micRequest;
+    private SyncFile sync;
+    // One file job after the other, so a read never meets a half finished write.
+    private final ExecutorService fileWork = Executors.newSingleThreadExecutor();
 
     @Override
     protected void onCreate(Bundle state) {
@@ -95,6 +103,11 @@ public class MainActivity extends Activity {
         }
         warnIfWebViewIsOld();
         saves = new Saves(new File(getFilesDir(), "save"));
+        sync = new SyncFile(this);
+        // Android 16 no longer calls onBackPressed for apps that target it.
+        if (Build.VERSION.SDK_INT >= 33) {
+            getOnBackInvokedDispatcher().registerOnBackInvokedCallback(OnBackInvokedDispatcher.PRIORITY_DEFAULT, this::goBack);
+        }
         tts = new TextToSpeech(this, status -> {
             ttsReady = status == TextToSpeech.SUCCESS;
             js("window.dispatchEvent(new Event('wayword-voices'))");
@@ -184,11 +197,63 @@ public class MainActivity extends Activity {
     }
 
     /** The page closes its dialog, leaves the lesson or returns to the line. If it has nothing to close, leave the app. */
+    private void goBack() {
+        if (webView != null) webView.evaluateJavascript("window.waywordBack ? window.waywordBack() : false", handled -> {
+            if (!"true".equals(handled)) moveTaskToBack(true);
+        });
+    }
+
+    /** Android 12 and earlier. Later versions use the callback registered in onCreate. */
     @Override
     @SuppressLint("GestureBackNavigation")
     public void onBackPressed() {
-        webView.evaluateJavascript("window.waywordBack ? window.waywordBack() : false", handled -> {
-            if (!"true".equals(handled)) moveTaskToBack(true);
+        goBack();
+    }
+
+    /* ---------- the progress file shared by two phones ---------- */
+
+    private interface FileJob {
+        String run() throws IOException;
+    }
+
+    /** Files in Drive can take a while, so they are never touched on the main thread. The page gets { text } or { error }. */
+    private void fileJob(FileJob job) {
+        fileWork.execute(() -> {
+            JSONObject out = new JSONObject();
+            try {
+                try {
+                    out.put("text", job.run());
+                } catch (IOException | RuntimeException e) { // moved, deleted, no access, or the Drive app is gone
+                    out.put("error", "file");
+                }
+            } catch (JSONException ignored) { }
+            synced(out);
+        });
+    }
+
+    private void synced(JSONObject out) {
+        // These two characters are allowed in JSON but not in older JavaScript text.
+        js("window.waywordSync && window.waywordSync(" + out.toString().replace("\u2028", "\\u2028").replace("\u2029", "\\u2029") + ")");
+    }
+
+    private void syncError(String what) {
+        try {
+            synced(new JSONObject().put("error", what));
+        } catch (JSONException ignored) { }
+    }
+
+    @Override
+    protected void onActivityResult(int code, int result, Intent data) {
+        super.onActivityResult(code, result, data);
+        if (code != REQ_FILE) return;
+        Uri uri = data == null ? null : data.getData();
+        if (result != RESULT_OK || uri == null) {
+            syncError("cancelled");
+            return;
+        }
+        fileJob(() -> {
+            sync.choose(uri);
+            return "";
         });
     }
 
@@ -206,6 +271,7 @@ public class MainActivity extends Activity {
     @Override
     protected void onDestroy() {
         closeRecognizer();
+        fileWork.shutdown();
         if (tts != null) tts.shutdown();
         root.removeAllViews();
         webView.destroy();
@@ -308,6 +374,7 @@ public class MainActivity extends Activity {
     @Override
     public void onRequestPermissionsResult(int code, String[] permissions, int[] results) {
         super.onRequestPermissionsResult(code, permissions, results);
+        if (code == REQ_NOTIFY && !Reminder.allowed(this)) js("window.waywordNoReminder && window.waywordNoReminder()");
         if (code != REQ_MIC || micLanguage == null) return;
         if (results.length > 0 && results[0] == PackageManager.PERMISSION_GRANTED) startListening(micLanguage, micRequest, micOnline);
         else heard(null, "not-allowed");
@@ -374,6 +441,58 @@ public class MainActivity extends Activity {
         @JavascriptInterface
         public void listen(String language, int request, boolean online) {
             runOnUiThread(() -> startListening(language, request, online));
+        }
+
+        /* The daily reminder. */
+
+        @JavascriptInterface
+        public void setReminder(boolean on, int hour, int minute, String title, String text, String last) {
+            Reminder.set(MainActivity.this, on, hour, minute, title, text, last);
+            if (on && Build.VERSION.SDK_INT >= 33 && !Reminder.allowed(MainActivity.this)) {
+                runOnUiThread(() -> requestPermissions(new String[]{Manifest.permission.POST_NOTIFICATIONS}, REQ_NOTIFY));
+            }
+        }
+
+        @JavascriptInterface
+        public void share(String text) {
+            runOnUiThread(() -> startActivity(Intent.createChooser(
+                new Intent(Intent.ACTION_SEND).setType("text/plain").putExtra(Intent.EXTRA_TEXT, text), null)));
+        }
+
+        /* The progress file shared by two phones. Answers arrive in window.waywordSync. */
+
+        @JavascriptInterface
+        public String syncName() {
+            return sync.name();
+        }
+
+        @JavascriptInterface
+        public void syncPick(boolean make) {
+            runOnUiThread(() -> {
+                try {
+                    startActivityForResult(SyncFile.picker(make), REQ_FILE);
+                } catch (ActivityNotFoundException e) {
+                    syncError("file");
+                }
+            });
+        }
+
+        @JavascriptInterface
+        public void syncRead() {
+            fileJob(sync::read);
+        }
+
+        @JavascriptInterface
+        public void syncWrite(String text) {
+            fileJob(() -> {
+                sync.write(text);
+                return "";
+            });
+        }
+
+        @JavascriptInterface
+        public void syncStop() {
+            sync.stop();
         }
 
         /** Colours behind the status bar and the navigation bar, and whether their icons are dark. */

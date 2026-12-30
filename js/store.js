@@ -1,7 +1,7 @@
 // Saves progress on this device and nowhere else. There is no server and nothing is sent.
 // In the Android app the main copy is a file in the app's private folder (see android/.../Saves.java); in a browser it is
 // localStorage. Either way there is a second copy from the last time the app opened, in case the first cannot be read.
-import { newState, migrate, packed } from './progress.js';
+import { newState, migrate, packed, merge } from './progress.js';
 const KEY = 'wayword.v1', LAST = 'wayword.v1.last', BROKEN = 'wayword.v1.damaged', LESSON = 'wayword.lesson';
 const FILE = { [KEY]: 'progress', [LAST]: 'progress-last', [BROKEN]: 'progress-damaged', [LESSON]: 'lesson' };
 const disk = globalThis.WaywordNative?.saveText ? globalThis.WaywordNative : null;
@@ -56,6 +56,19 @@ if (!disk) globalThis.addEventListener?.('storage', (e) => {
 });
 // Ask the browser not to clear this site when space runs low.
 if (!disk) { try { globalThis.navigator?.storage?.persist?.()?.catch?.(() => {}); } catch { /* not offered here */ } }
+
+// One learner, two devices: the copy from the other device is joined with this one, not put in its place.
+export const progressText = () => JSON.stringify(packed(S));
+/** Takes in a copy of the progress. Returns 'same' (both are equal), 'behind' (the copy has nothing new, but misses something),
+ *  'merged' (this device learned something from it), or null if it is not a Wayword save. */
+export function takeIn(text) {
+  const other = open(parse(text)); if (!other) return null;
+  const bare = (s) => JSON.stringify({ ...packed(s), rev: 0 }), before = bare(S), theirs = bare(other), lang = S.lang, was = S;
+  S = merge(S, other); if (lang) S.lang = lang;
+  for (const k of ['theme', 'sound', 'listening', 'speaking', 'online', 'roman', 'remind']) S[k] = was[k]; // settings belong to the device
+  const now = bare(S); if (now !== before) save();
+  return now !== before ? 'merged' : now === theirs ? 'same' : 'behind';
+}
 
 // Progress code: plain JSON as base64 so it can be moved between devices by copy and paste.
 export const exportCode = () => btoa(Array.from(new TextEncoder().encode(JSON.stringify(packed(S))), (n) => String.fromCharCode(n)).join(''));

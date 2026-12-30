@@ -2,7 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { loadCourse, tokens } from '../js/course.js';
 import { LANGS as ALL } from '../js/content.js';
-import { buildLesson, checkpoints, grade, knows, norm, rngFrom, placementOver, placeUnit } from '../js/engine.js';
+import { asTiles, compare, judgeOwn, lessonSentences, buildLesson, checkpoints, grade, knows, norm, rngFrom, placementOver, placeUnit } from '../js/engine.js';
 
 const LANGS = Object.keys(ALL);
 const C = {}; for (const l of LANGS) C[l] = await loadCourse(l);
@@ -83,6 +83,7 @@ function solvable(c, e) {
   } else if (e.type === 'match') {
     assert.equal(e.pairs.length, 5);
     for (const k of ['a', 'b']) assert.equal(new Set(e.pairs.map((p) => p[k])).size, 5);
+  } else if (e.type === 'own') { assert.ok(e.word && e.en && e.forms.length); if (e.models.length) { const r = judgeOwn(`${e.models[0].t} ${e.models[0].t}`, e, c); assert.ok(r.ok, `${c.lang} ${e.word}: ${r.why}`); }
   } else if (e.type === 'note') assert.ok(e.text && e.examples.length === 3);
   else if (e.answers) assert.equal(grade(e.answers[0], e.answers, e.lang, opts(c)).ok, true);
 }
@@ -123,19 +124,21 @@ test('placement goes on until two misses at one point and starts after the last 
 });
 
 /* ---------- the long units ---------- */
-for (const l of LANGS) test(`${l}: lessons in the long units are solvable and use every sentence once`, () => {
+for (const l of LANGS) test(`${l}: lessons in the long units are solvable and never repeat a sentence`, () => {
   const c = C[l], long = c.units.filter((u) => u.more), step = Math.max(1, Math.floor(long.length / 9));
   for (let k = 0; k < long.length; k += step) for (const abilities of [{}, { listen: true, speak: !c.quiet }]) {
     const u = long[k], rnd = rngFrom(`${l}${k}`);
     for (let lesson = 0; lesson < 10; lesson++) {
       const ex = buildLesson(c, { mode: 'lesson', unit: u.id, lesson, abilities, rnd }); ex.forEach((e) => solvable(c, e));
-      const used = ex.map((e) => e.item).filter((x) => x?.[0] === 's').sort(), all = u.sentences.filter((s) => s.lesson === lesson).map((s) => s.id).sort();
-      assert.deepEqual(used, all); assert.equal(ex.filter((e) => e.fresh).length, 4);
+      const used = ex.map((e) => e.item).filter((x) => x?.[0] === 's'), own = u.sentences.filter((s) => s.lesson === lesson).slice(0, 8).map((s) => s.id);
+      assert.equal(used.length, 8); assert.equal(new Set(used).size, 8); assert.ok(own.every((x) => used.includes(x)), 'its own sentences come first');
+      if (!c.mono) assert.equal(ex.filter((e) => e.write).length, u.level[0] === 'A' ? 1 : 2, 'whole sentences are written after unit 6 too'); assert.equal(ex.filter((e) => e.type === 'own').length, lesson % 5 === 4 ? 1 : 0);
+      assert.equal(ex.filter((e) => e.fresh).length, 4);
       buildLesson(c, { mode: 'mastery', unit: u.id, lesson, abilities, rnd }).forEach((e) => { solvable(c, e); assert.ok(!['picture', 'gap'].includes(e.type)); });
     }
     for (const mode of ['terminus', 'skip', 'placement', ...(u.grammar ? ['grammar'] : [])]) buildLesson(c, { mode, unit: u.id, abilities, rnd }).forEach((e) => solvable(c, e));
     const ids = [...u.words.filter((_, i) => i % 4 === 0), ...u.sentences.filter((_, i) => i % 16 === 0)].map((x) => x.id);
-    for (const mode of ['practice', 'mistakes', 'listening']) buildLesson(c, { mode, ids, abilities, rnd }).forEach((e) => solvable(c, e));
+    for (const mode of ['practice', 'mistakes', 'listening', 'writing']) buildLesson(c, { mode, ids, abilities, rnd }).forEach((e) => solvable(c, e));
   }
   for (const u of long.filter((x) => x.grammar)) buildLesson(c, { mode: 'grammar', unit: u.id, rnd: rngFrom(u.id) }).forEach((e) => solvable(c, e));
 });
@@ -156,4 +159,21 @@ test('putting the words of a sentence together always gives the sentence, on bot
   const bad = [];
   for (const c of Object.values(C)) for (const x of c.items.values()) if (x.kind === 'sentence') for (const [s, l, sep] of [[x.t[0], c.lang, c.sep], ...(x.en.length ? [[x.en[0], 'en', ' ']] : [])]) if (norm(tokens(s).join(sep), l) !== norm(s, l)) bad.push(`${c.lang} ${x.id} ${s}`);
   assert.deepEqual(bad, []);
+});
+test('a freely written sentence is read kindly: which words fit, and what may be left out', () => {
+  const es = C.es, o = { ...opts(es), free: true };
+  assert.equal(grade('Yo quiero un café', ['Quiero un café.'], 'es', o).ok, true); assert.equal(grade('Yo quiero un café', ['Quiero un café.'], 'es', opts(es)).ok, false, 'tiles and dictation stay exact');
+  assert.equal(grade('Quiero un té', ['Quiero un café.'], 'es', o).ok, false);
+  const near = compare('quiere un cafe caliente', ['Quiero un café muy caliente.'], 'es'); assert.deepEqual(near.words.map((w) => w.ok), [false, true, true, true]); assert.equal(near.hit, 3); assert.equal(near.of, 5);
+  assert.equal(compare('main theek hu', ['मैं ठीक हूँ।'], 'hi', { roman: C.hi.roman }).hit, 3); assert.ok(compare('我喝茶', ['我\u200b喝\u200b水。'], 'zh', { joined: true }).hit === 2);
+  const e = buildLesson(es, { mode: 'lesson', unit: 60, lesson: 2, rnd: rngFrom(4) }).find((x) => x.write), t = asTiles(es, e, rngFrom(5)); assert.equal(t.type, 'build'); solvable(es, t);
+});
+test('a sentence of the learner\'s own must use the word, be a sentence, and not copy the example', () => {
+  const es = C.es, e = { type: 'own', word: 'querer', forms: es.formsOf([...es.items.values()].find((x) => x.t[0] === 'querer')), models: [{ t: 'Quiero un café.', en: '' }], lang: 'es' };
+  assert.equal(judgeOwn('Mi hermano quiere un perro grande.', e, es).ok, true); assert.equal(judgeOwn('quiero', e, es).ok, false); assert.equal(judgeOwn('Mi perro come pan.', e, es).ok, false); assert.equal(judgeOwn('quiero un café', e, es).ok, false);
+  assert.deepEqual(judgeOwn('Mi hermano quiere un xyzzk.', e, es).unknown, ['xyzzk']); assert.equal(judgeOwn('quiero blorf grint zzap', e, es).ok, false);
+});
+test('a repeated lesson brings spare sentences first', () => {
+  const c = C.es, u = c.units.find((x) => x.more && x.sentences.filter((s) => s.lesson === 0).length > 8), own = u.sentences.filter((s) => s.lesson === 0), spare = own.slice(8).map((s) => s.id);
+  assert.ok(!lessonSentences(c, u.id, 0).some((s) => spare.includes(s.id))); assert.ok(spare.every((id) => lessonSentences(c, u.id, 0, { again: true }).some((s) => s.id === id)));
 });

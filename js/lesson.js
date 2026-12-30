@@ -1,26 +1,28 @@
 // The lesson player: runs a list of exercises, grades answers and shows the finish screen.
 import { S, save, saveLesson } from './store.js';
 import * as P from './progress.js';
-import { buildLesson, checkpoints, grade, knows, norm, placementOver, placeUnit, shuffle, uniqueWords } from './engine.js';
+import { asTiles, buildLesson, checkpoints, compare, grade, judgeOwn, knows, norm, placementOver, placeUnit, shuffle, uniqueWords } from './engine.js';
+import { pad, judgeTrace } from './trace.js';
+import { EDITION } from './course.js';
 import { say, hush, canHear, canSpeak, listenOnce, sfx, native } from './audio.js';
 import { icon, picture, snail, sticker, scene } from './art.js';
 import { $, esc, course, hinted, hideHint, toast, ask, plural } from './ui.js';
 
 let L = null, root = null, leave = () => {}, timer = null;
 export const active = () => !!L;
-const NO_TICKETS = ['practice', 'mistakes', 'listening', 'placement', 'story', 'rush', 'grammar'];
+const NO_TICKETS = ['practice', 'mistakes', 'listening', 'placement', 'story', 'rush', 'grammar', 'letters', 'writing'];
 const cost = () => !S.relaxed && !NO_TICKETS.includes(L.mode) && L.mode !== 'skip';
 const abilities = () => ({ listen: S.listening && canHear(course().tts), speak: S.speaking && !course().quiet && canSpeak(course().tts, S.online) });
 const spoken = (e) => e.lang === course().lang; // the answer is in the language being learned
 const beep = (k) => { if (S.sound) sfx[k](); };
-const NAMES = { lesson: '', mastery: 'Mastery run: no hints', terminus: 'Terminus test', practice: 'Review', mistakes: 'Mistakes', listening: 'Listening', skip: 'Skip ahead: 3 misses allowed', placement: 'Finding your stop', grammar: 'Grammar' };
+const NAMES = { lesson: '', mastery: 'Mastery run: no hints', terminus: 'Terminus test', practice: 'Review', mistakes: 'Mistakes', listening: 'Listening', skip: 'Skip ahead: 3 misses allowed', placement: 'Finding your stop', grammar: 'Grammar', letters: 'Letters', writing: 'Writing' };
 
 export function start(el, opts, onLeave) {
   root = el; leave = onLeave;
-  L = { mode: opts.mode, stop: opts.stop || null, unit: opts.unit || 0, lang: S.lang, at: 0, right: 0, wrong: 0, combo: 0, best: 0, began: Date.now(), results: [], state: 'ask', ans: null };
+  L = { mode: opts.mode, stop: opts.stop || null, unit: opts.unit || 0, lang: S.lang, edition: EDITION, at: 0, right: 0, wrong: 0, combo: 0, best: 0, began: Date.now(), results: [], state: 'ask', ans: null };
   if (opts.mode === 'story') { L.line = 0; L.asked = []; drawStory(); return; }
   if (opts.mode === 'rush') return startRush();
-  L.queue = buildLesson(course(), { ...opts, abilities: abilities() });
+  L.queue = buildLesson(course(), { ...opts, again: !!opts.stop && P.isDone(P.courseOf(S), opts.stop), abilities: abilities() });
   L.total = L.queue.length;
   begin();
 }
@@ -29,7 +31,8 @@ export function resume(el, saved, onLeave) { root = el; leave = onLeave; L = { .
 const ex = () => L.queue[L.at];
 function begin() {
   if (!ex()) return complete();
-  L.state = ex().type === 'note' ? 'told' : 'ask'; L.ans = ex().type === 'build' ? [] : null; L.pick = null; L.solved = []; L.slips = 0;
+  const told = ['note', 'letters'].includes(ex().type);
+  L.state = told ? 'told' : 'ask'; L.ans = ex().type === 'build' ? [] : null; L.tried = false; L.pad = null; L.pick = null; L.solved = []; L.slips = 0;
   if (!['placement', 'skip'].includes(L.mode)) saveLesson({ ...L, spent: Date.now() - L.began });
   draw();
   const e = ex();
@@ -41,20 +44,27 @@ export function quit() { hush(); clearInterval(timer); hideHint(); L = null; roo
 const speaker = () => (canHear(course().tts) ? `<button class="round big" data-act="say" aria-label="Play">${icon('sound', 28)}</button><button class="round" data-act="slow" aria-label="Play slowly">${icon('slow')}</button>` : '');
 const roman = (r) => (r && S.roman ? `<small>${esc(r)}</small>` : '');
 
+const accents = (l) => { const keys = { es: 'áéíóúñ¿¡', fr: 'àâçéèêëîïôùûœ', de: 'äöüß' }[l]; return keys ? `<div class="keys">${[...keys].map((k) => `<button data-act="key" data-k="${k}">${k}</button>`).join('')}</div>` : ''; };
+// How a letter looks at the start, in the middle and at the end of a word: an invisible joiner stands in for its neighbours.
+const shapes = (g) => (/[\u0600-\u06ff]/.test(g) ? [`${g}\u200d`, `\u200d${g}\u200d`, `\u200d${g}`].map((x) => `<i>${x}</i>`).join('') : '');
+
 function body(e) {
   const c = course(), l = e.lang;
   if (e.type === 'note') return `<p class="rule">${esc(e.text)}</p><ul class="samples">${e.examples.map((x) => `<li>${canHear(c.tts) ? `<button class="round" data-act="say" data-text="${esc(x.t)}" aria-label="Play">${icon('sound')}</button>` : ''}<div><p>${hinted(x.t, c.lang)}${roman(c.roman(x.t))}</p><span>${esc(x.en)}</span></div></li>`).join('')}</ul>`;
+  if (e.type === 'letters') return `${e.text ? `<p class="rule">${esc(e.text)}</p>` : ''}<ul class="glyphs">${e.letters.map((x) => `<li><button data-act="say" data-text="${esc(x.show.split(' ').at(-1))}" ${canHear(c.tts) ? '' : 'disabled'} aria-label="${esc(x.sound)}"><b lang="${l}">${esc(x.show)}</b>${canHear(c.tts) ? icon('sound', 18) : ''}</button><div><strong>${esc(x.sound)}</strong>${c.rtl && x.show.length === 1 ? `<span class="shapes" lang="${l}" aria-label="Its shapes inside a word">${shapes(x.show)}</span>` : ''}<p>${esc(x.tip)}</p></div></li>`).join('')}</ul>`;
+  if (e.type === 'trace') return `<div class="trace"><canvas data-pad lang="${l}" width="600" height="600" role="img" aria-label="The letter ${esc(e.roman)} to trace"></canvas><p class="soft" data-heard role="status">Follow the grey shape. It does not have to be neat.</p></div>`;
+  if (e.type === 'own') return `<textarea id="answer" rows="3" lang="${l}" autocomplete="off" autocapitalize="off" autocorrect="off" spellcheck="false" aria-label="Your sentence" placeholder="Anything true, funny or useful, in ${c.name}"></textarea>${accents(l)}<p class="soft" data-heard role="status">At least three words. Any form of the word will do.</p>`;
   if (e.type === 'picture') return `<div class="cards">${e.options.map((o, i) => `<button class="card" data-act="opt" data-i="${i}" aria-pressed="false"><kbd>${i + 1}</kbd>${picture(o.icon)}<span lang="${l}">${esc(o.t)}</span>${roman(o.roman)}</button>`).join('')}</div>`;
   if (e.type === 'choose' || e.type === 'gap') {
-    const opts = `<div class="opts">${e.options.map((o, i) => `<button class="opt" data-act="opt" data-i="${i}" aria-pressed="false"><kbd>${i + 1}</kbd><span lang="${l}">${esc(o.t)}</span>${roman(o.roman)}</button>`).join('')}</div>`;
+    const opts = `<div class="opts ${e.big === 'answer' ? 'big' : ''}">${e.options.map((o, i) => `<button class="opt" data-act="opt" data-i="${i}" aria-pressed="false"><kbd>${i + 1}</kbd><span lang="${l}">${esc(o.t)}</span>${roman(o.roman)}</button>`).join('')}</div>`;
     if (e.type === 'choose') return opts;
     const line = e.parts.map((p, i) => (i === e.at ? `<b class="blank" data-blank>${esc(p.replace(e.options.find((o) => o.ok).t, '\u2007\u2007\u2007\u2007\u2007'))}</b>` : hinted(p, c.lang))).join(c.sep);
     return `<p class="line" lang="${l}">${line}</p>${opts}`;
   }
-  if (e.type === 'build') return `<div class="rail" lang="${l}" data-rail aria-label="Your answer"></div><div class="tags" lang="${l}" data-tags>${e.tiles.map((t, i) => `<button class="tag" lang="${l}" data-act="tile" data-i="${i}">${esc(t)}${spoken(e) ? roman(c.roman(t)) : ''}</button>`).join('')}</div>`;
+  if (e.type === 'build') return `${e.glue ? `<p class="spelt" lang="${l}" data-spelt aria-live="polite"></p>` : ''}<div class="rail" lang="${l}" data-rail aria-label="Your answer"></div><div class="tags" lang="${l}" data-tags>${e.tiles.map((t, i) => `<button class="tag" lang="${l}" data-act="tile" data-i="${i}">${esc(t)}${spoken(e) && !e.glue ? roman(c.roman(t)) : ''}</button>`).join('')}</div>`;
   if (e.type === 'type') {
-    const keys = { es: 'áéíóúñ¿¡', fr: 'àâçéèêëîïôùûœ', de: 'äöüß' }[l], own = spoken(e);
-    return `<textarea id="answer" rows="2" lang="${l}" autocomplete="off" autocapitalize="off" autocorrect="off" spellcheck="false" aria-label="Your answer" placeholder="Type in ${!own ? 'English' : c.letters ? `${c.letters} or Roman letters` : c.name}"></textarea>${keys ? `<div class="keys">${[...keys].map((k) => `<button data-act="key" data-k="${k}">${k}</button>`).join('')}</div>` : ''}`;
+    const own = spoken(e);
+    return `<textarea id="answer" rows="2" lang="${l}" autocomplete="off" autocapitalize="off" autocorrect="off" spellcheck="false" aria-label="Your answer" placeholder="Type in ${!own ? 'English' : c.letters ? `${c.letters} or Roman letters` : c.name}"></textarea>${accents(l)}${e.write ? '<div class="near" data-heard role="status"></div><button class="link" data-act="tiles">Use word tiles instead</button>' : ''}`;
   }
   if (e.type === 'match') return `<div class="match ${c.mono ? 'wordy' : ''}"><div>${e.left.map((id) => `<button class="opt" data-act="pair" data-side="a" data-id="${id}">${esc(e.pairs.find((p) => p.id === id).a)}</button>`).join('')}</div><div>${e.right.map((id) => { const p = e.pairs.find((x) => x.id === id); return `<button class="opt" lang="${c.lang}" data-act="pair" data-side="b" data-id="${id}"><span>${esc(p.b)}</span>${roman(p.roman)}</button>`; }).join('')}</div></div>`;
   if (e.type === 'speak') return `<div class="mic"><button class="btn wide" data-act="mic">${icon('mic')} Tap and speak</button><p class="soft" data-heard>Your ${native ? 'phone' : 'browser'} turns your speech into text to check it.</p></div>`;
@@ -67,7 +77,10 @@ function draw() {
   hideHint();
   const pct = Math.round((L.done || 0) / L.total * 100);
   const prompt = e.audio ? `<div class="bubble audio">${speaker()}</div>`
-    : e.prompt ? `<div class="bubble">${e.say ? `<button class="round" data-act="say" aria-label="Play">${icon('sound')}</button>` : ''}<p lang="${e.plang}">${hard || (e.item?.[0] === 'w' && !e.fresh) ? esc(e.prompt) : e.fresh && e.plang === c.lang ? newWord(e, c) : hinted(e.prompt, e.plang)}${e.plang === c.lang ? roman(c.roman(e.prompt)) : ''}${e.clue ? `<small class="clue"${e.clang ? ` lang="${e.clang}"` : ''}>${e.clang && !hard ? hinted(e.clue, e.clang) : esc(e.clue)}</small>${e.clang ? roman(c.roman(e.clue.split(c.sep).map((t) => (/[_＿]/.test(t) ? '___' : t)).join(c.sep))) : ''}` : ''}</p></div>`
+    : e.type === 'own' ? `<div class="bubble"><p lang="${c.lang}"><b>${esc(e.word)}</b>${roman(e.roman)}<small lang="en">${esc(e.en)}</small></p></div>`
+    : e.big === 'ask' ? `<div class="bubble">${canHear(c.tts) ? `<button class="round" data-act="say" aria-label="Play">${icon('sound')}</button>` : ''}<p class="glyph" lang="${e.pl}">${esc(e.prompt)}</p></div>`
+    : e.type === 'trace' ? `<div class="bubble">${canHear(c.tts) ? `<button class="round" data-act="say" aria-label="Play">${icon('sound')}</button>` : ''}<p><b>${esc(e.roman)}</b></p></div>`
+    : e.prompt ? `<div class="bubble">${e.say && !e.glue ? `<button class="round" data-act="say" aria-label="Play">${icon('sound')}</button>` : ''}<p lang="${e.plang}">${hard || (e.item?.[0] === 'w' && !e.fresh) ? esc(e.prompt) : e.fresh && e.plang === c.lang ? newWord(e, c) : hinted(e.prompt, e.plang)}${e.plang === c.lang ? roman(c.roman(e.prompt)) : ''}${e.clue ? `<small class="clue"${e.clang ? ` lang="${e.clang}"` : ''}>${e.clang && !hard ? hinted(e.clue, e.clang) : esc(e.clue)}</small>${e.clang ? roman(c.roman(e.clue.split(c.sep).map((t) => (/[_＿]/.test(t) ? '___' : t)).join(c.sep))) : ''}` : ''}</p></div>`
       : e.gloss && e.type === 'gap' ? `<div class="bubble"><p>${esc(e.gloss)}</p></div>` : '';
   root.innerHTML = `<div class="play" data-type="${e.type}">
     <header><button class="round" data-act="quit" aria-label="Leave lesson">${icon('x')}</button>
@@ -77,30 +90,60 @@ function draw() {
       <h1 tabindex="-1">${esc(e.title)}</h1>
       ${prompt ? `<div class="ask">${snail({ hat: S.hat, stickers: S.stickers })}${prompt}</div>` : ''}${body(e)}</main>
     <footer data-foot>${foot()}</footer></div>`;
+  if (e.type === 'trace') L.pad = pad($('[data-pad]', root), e.glyph, () => ready(true));
   scrollTo(0, 0);
   const t = $('#answer', root); if (t && matchMedia('(pointer:fine)').matches) t.focus(); else $('h1', root).focus({ preventScroll: true });
 }
 function foot(r) {
   const e = ex();
   if (e.type === 'note') return '<div class="bar"><span class="soft">Tap any word for its meaning</span><button class="btn" data-act="next">Practise it</button></div>';
+  if (e.type === 'letters') return `<div class="bar"><span class="soft">${canHear(course().tts) ? 'Tap a letter to hear it' : ''}</span><button class="btn" data-act="next">Got it</button></div>`;
   if (!r) {
-    const skip = e.type === 'speak' ? '<button class="btn ghost" data-act="skip">Can\'t speak now</button>' : e.audio ? '<button class="btn ghost" data-act="skip">Can\'t listen now</button>' : ['match'].includes(e.type) ? '' : '<button class="btn ghost" data-act="giveup">Show me</button>';
+    const skip = e.type === 'trace' ? '<button class="btn ghost" data-act="skip">Skip</button><button class="btn ghost" data-act="wipe">Clear</button>' : e.type === 'own' ? '<button class="btn ghost" data-act="skip">Skip</button>' : e.type === 'speak' ? '<button class="btn ghost" data-act="skip">Can\'t speak now</button>' : e.audio ? '<button class="btn ghost" data-act="skip">Can\'t listen now</button>' : ['match'].includes(e.type) ? '' : '<button class="btn ghost" data-act="giveup">Show me</button>';
     return `<div class="bar">${skip}${['match', 'speak'].includes(e.type) ? '' : '<button class="btn" data-act="check" disabled>Check</button>'}</div>`;
   }
+  if (e.type === 'own') return ownFoot(e, r);
   const say2 = r.ok ? ['On track', 'Good going', 'Right line', 'Smooth ride'][L.right % 4] : 'Wrong platform';
   const more = r.ok ? (r.note ? `${r.note}: <b lang="${e.lang}">${esc(r.solution)}</b>` : e.gloss && e.type !== 'gap' ? esc(e.gloss) : '') : `Answer: <b lang="${e.lang}">${esc(e.full || r.solution)}</b>${e.gloss ? `<br>${esc(e.gloss)}` : ''}`;
   return `<div class="bar" role="status"><div class="say">${icon(r.ok ? 'check' : 'swap', 30)}<div><strong>${say2}</strong>${more ? `<p>${more}</p>` : ''}</div></div>${!r.ok && e.open && !r.gave ? '<button class="btn ghost" data-act="mine">Mine means the same</button>' : ''}<button class="btn inv" data-act="next">Continue</button></div>`;
+}
+// Our examples stand beside the learner's sentence, because a program cannot tell whether its grammar is right.
+function ownFoot(e, r) {
+  const c = course();
+  return `<div class="bar" role="status"><div class="say">${icon('check', 30)}<div><strong>That is your sentence</strong><p>${r.unknown?.length ? `Not in this course, so check the spelling: <b lang="${e.lang}">${esc(r.unknown.slice(0, 4).join(', '))}</b>. ` : ''}Wayword cannot check your grammar${e.models.length ? '. Compare it with:' : '.'}</p>${e.models.map((m) => `<p lang="${e.lang}"><b>${esc(m.t)}</b>${roman(c.roman(m.t))}<small lang="en">${esc(m.en)}</small></p>`).join('')}</div></div><button class="btn inv" data-act="next">Keep it</button></div>`;
 }
 const ready = (on) => { const b = $('[data-act=check]', root); if (b) b.disabled = !on; };
 
 /* ---------- answering ---------- */
 function check() {
   const e = ex(), c = course(); let r;
+  if (e.type === 'trace') return checkTrace();
+  if (e.type === 'own') {
+    const text = $('#answer', root).value.trim(); r = judgeOwn(text, e, c);
+    if (!r.ok) { $('[data-heard]', root).textContent = r.why; return; }
+    $('[data-heard]', root).textContent = '';
+    const mine = P.courseOf(S); mine.own = [{ w: e.item, t: text.slice(0, 300), at: Date.now() }, ...mine.own.filter((x) => x.t !== text)].slice(0, 100);
+    return settle({ ...r, solution: text });
+  }
   if (e.type === 'type' || e.type === 'build') {
-    const text = e.type === 'type' ? $('#answer', root).value : L.ans.map((i) => e.tiles[i]).join(' ');
-    r = grade(text, e.answers, e.lang, { known: (c.known ??= knows(c)), roman: c.roman, typed: e.type === 'type', exact: e.audio });
+    const text = e.type === 'type' ? $('#answer', root).value : L.ans.map((i) => e.tiles[i]).join(e.glue ? '' : ' ');
+    r = grade(text, e.answers, e.lang, { known: (c.known ??= knows(c)), roman: c.roman, typed: e.type === 'type', exact: e.audio, free: e.write });
+    if (!r.ok && e.write && !L.tried) return nearly(text);
   } else { const o = e.options[L.ans]; r = { ok: !!o?.ok, solution: e.solution }; }
   settle(r);
+}
+// The first miss on a freely written sentence costs nothing: it shows which words fit, and the learner tries again.
+function nearly(text) {
+  const e = ex(), c = course(), near = compare(text, e.answers, e.lang, { roman: c.roman, joined: c.joined }); L.tried = true;
+  const all = near.words.every((w) => w.ok);
+  $('[data-heard]', root).innerHTML = `<p lang="${e.lang}">${near.words.map((w) => `<span class="${w.ok ? 'fits' : 'off'}">${esc(w.t)}</span>`).join(c.joined && !/[a-z]/i.test(text) ? '' : ' ')}</p><p class="soft">${near.hit ? `${all ? 'These words are right, but something is missing' : `${near.hit} of ${near.of} words fit`}. ` : 'Not yet. '}Try once more, or check it if you think it is right.</p>`;
+  beep('bad'); $('#answer', root).focus();
+}
+function checkTrace() {
+  const { cover, stray } = judgeTrace(L.pad), good = cover > 0.6 && stray < 0.45;
+  if (good || ++L.slips >= 3) return settle({ ok: true, solution: ex().glyph });
+  $('[data-heard]', root).textContent = cover <= 0.6 ? 'Part of the letter is still grey. Go over the rest.' : 'A little too far outside. Clear it and try again.';
+  ready(false);
 }
 function settle(r, free = false) {
   const e = ex(), c = P.courseOf(S), now = Date.now();
@@ -122,7 +165,7 @@ function settle(r, free = false) {
   $('.ask .snail', root)?.replaceWith(document.createRange().createContextualFragment(snail({ mood: r.ok ? 'cheer' : 'sad', hat: S.hat, stickers: S.stickers, cls: 'hop' })));
   $('.track i', root).style.width = $('.track span', root).style.left = `${Math.round((L.done || 0) / L.total * 100)}%`;
   const n = $('.pill b', root); if (n) n.textContent = L.mode === 'skip' ? Math.max(0, 3 - L.wrong) : S.tickets.n;
-  if (r.ok && e.say && spoken(e) && S.listening && !e.audio) say(e.say, course().tts); else if (spoken(e) && e.answers && !e.audio && S.listening && canHear(course().tts)) say(r.solution, course().tts);
+  if (r.ok && e.type !== 'own' && e.type !== 'trace' && e.say && spoken(e) && S.listening && !e.audio) say(e.say, course().tts); else if (spoken(e) && e.answers && !e.audio && S.listening && canHear(course().tts)) say(r.solution, course().tts);
   $('[data-act=next]', root).focus();
 }
 // Words carry the review schedule. Sentences of the long units are remembered only when they went wrong.
@@ -143,7 +186,7 @@ function takeBack() {
 }
 async function next() {
   if (L.state !== 'told') return;
-  if (ex().type === 'note') L.done = (L.done || 0) + 1;
+  if (['note', 'letters'].includes(ex().type)) L.done = (L.done || 0) + 1;
   hush(); hideHint(); L.at++;
   if (L.mode === 'skip' && L.wrong >= 3) return failSkip();
   if (L.mode === 'placement' && placementOver(L.results)) return complete();
@@ -168,10 +211,11 @@ async function failSkip() {
 /* ---------- input ---------- */
 function toggleTile(i, from) {
   if (L.state !== 'ask') return;
-  const k = L.ans.indexOf(i); if (k >= 0) L.ans.splice(k, 1); else { L.ans.push(i); if (!from && spoken(ex()) && S.listening) say(ex().tiles[i], course().tts); }
+  const k = L.ans.indexOf(i); if (k >= 0) L.ans.splice(k, 1); else { L.ans.push(i); if (!from && !ex().glue && spoken(ex()) && S.listening) say(ex().tiles[i], course().tts); }
   const e = ex(), l = e.lang;
   $('[data-rail]', root).innerHTML = L.ans.map((j) => `<button class="tag" lang="${l}" data-act="tile" data-i="${j}">${esc(e.tiles[j])}</button>`).join('');
   root.querySelectorAll('[data-tags] .tag').forEach((b, j) => { const u = L.ans.includes(j); b.classList.toggle('used', u); b.disabled = u; });
+  const spelt = $('[data-spelt]', root); if (spelt) spelt.textContent = L.ans.map((j) => e.tiles[j]).join('');
   ready(L.ans.length > 0);
 }
 function choose(i) {
@@ -221,6 +265,8 @@ export async function act(a, btn) {
   if (a === 'pair') return pair(btn);
   if (a === 'mic') return mic();
   if (a === 'check') return check();
+  if (a === 'wipe') { L.pad.wipe(); return ready(false); }
+  if (a === 'tiles') { L.queue[L.at] = { ...asTiles(c, e), again: e.again }; return begin(); }
   if (a === 'giveup') return settle({ ok: false, gave: true, solution: e.solution || e.answers[0] });
   if (a === 'mine') return takeBack();
   if (a === 'skip') return skipOne();
@@ -248,6 +294,7 @@ function complete() {
   const mode = L.mode, now = Date.now(), secs = Math.round((now - L.began) / 1000), c = P.courseOf(S), co = course();
   let title = L.wrong ? 'You have arrived' : 'A perfect run', note = '';
   if (mode === 'placement') { const u = placeUnit(L.results, checkpoints(co)); P.skipTo(co, c, u); title = u ? `You start in ${co.units[u].level}, unit ${u + 1}` : 'You start at the first stop'; note = u ? `The unit is called ${co.units[u].title}. Everything before it is open if you want to look back.` : 'A good place to begin.'; }
+  if (mode === 'letters') { const g = co.abc.groups, i = g.findIndex((x) => `A-${x.i}` === L.stop); title = g[i + 1] ? 'New letters learned' : `You can read ${co.letters}`; note = g[i + 1] ? `Next: ${g[i + 1].title}.` : 'Every letter group is done. Turn off Roman letters in Options when you feel ready.'; }
   if (mode === 'skip') { P.skipTo(co, c, L.unit + 1); title = 'You skipped ahead'; note = `${co.units[L.unit].title} is marked as done.`; }
   if (mode === 'terminus') { const u = co.units[L.unit], n = co.units[L.unit + 1]; if (n && n.level !== u.level) { title = `You finished ${u.level}`; note = `Next comes ${n.level}.`; } else if (!n) { title = 'The end of the line'; note = `You went through the whole ${co.name} course.`; } }
   const r = P.finish(S, { mode, stop: L.stop, right: L.right, wrong: L.wrong, combo: L.best }, now);
@@ -256,7 +303,7 @@ function complete() {
 function finishScreen(title, note, r, secs) {
   const acc = Math.round((r.right / Math.max(1, r.right + r.wrong)) * 100), today = S.days[P.dayKey(Date.now())] || 0, mode = L.mode;
   L = { mode: 'done' };
-  const stats = [[`+${r.km} km`, r.boosted ? 'Distance, doubled' : 'Distance'], ...(mode === 'story' ? [] : mode === 'rush' ? [[r.right, 'Pairs matched']] : [[`${acc}%`, 'Accuracy']]), [`${Math.floor(secs / 60)}:${String(secs % 60).padStart(2, '0')}`, 'Time']];
+  const stats = [[`+${r.km} km`, r.boosted ? 'Distance, doubled' : 'Distance'], ...(mode === 'story' || !(r.right + r.wrong) ? [] : mode === 'rush' ? [[r.right, 'Pairs matched']] : [[`${acc}%`, 'Accuracy']]), [`${Math.floor(secs / 60)}:${String(secs % 60).padStart(2, '0')}`, 'Time']];
   root.innerHTML = `<div class="end"><div class="hero">${scene('beach', 'rasp')}${snail({ mood: 'cheer', hat: S.hat, stickers: S.stickers, cls: 'ride' })}</div>
     <div class="wrap"><h1 tabindex="-1">${esc(title)}</h1>${note ? `<p>${esc(note)}</p>` : ''}
     <dl class="figs">${stats.map(([a, b]) => `<div><dd>${a}</dd><dt>${b}</dt></div>`).join('')}</dl>
